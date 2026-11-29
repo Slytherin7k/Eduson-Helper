@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Helper — помощник куратора
 // @namespace    eduson-helper
-// @version      1.62.1
+// @version      1.62.3
 // @description  Помощник куратора в OmniDesk: магнит заполняет карточку клиента из amoCRM (ФИО, email, телефон, курс, поддержка, админка), кнопка-ключ — логин-линки, кнопка-чат — готовые пинги в Телеграм и поиск по справочнику тегов Эдюсон
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -13,6 +13,7 @@
 // @grant        GM_getValue
 // @grant        GM_setClipboard
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      eduson.amocrm.ru
 // @connect      amocrm.ru
 // @connect      eduson.tv
@@ -130,7 +131,7 @@
 
   /* ================================================ */
 
-  const VER = '1.48.0';
+  const VER = '1.62.3';
   const STORE_KEY = 'lastClient';
   const DEBUG_KEY = 'lastDebug';
   const IS_AMO  = location.hostname.endsWith('amocrm.ru');
@@ -886,24 +887,35 @@
     return (el.value || '').trim() ? { ok: true } : { ok: false, why: 'написала, но значение не прижилось' };
   }
 
-  // Ставит галочку в чекбоксе OmniDesk (iCheck). Никогда не снимает.
-  function checkOmniCheckbox(sel) {
-    const el = document.querySelector(sel);
-    if (!el) return { ok: false, why: 'чекбокс не нашёлся' };
-    if (!el.checked) {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
-      if (setter && setter.set) setter.set.call(el, true); else el.checked = true;
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      el.dispatchEvent(new Event('ifChecked'));
-      el.dispatchEvent(new Event('ifChanged'));
-    }
-    // Визуальная обёртка iCheck
-    const wrap = el.closest('.icheckbox_square-blue') || el.parentElement;
-    if (wrap) wrap.classList.add('checked');
-    return { ok: !!el.checked };
+  /* ---------- галочка СУПЕРЮЗЕР в карточке OmniDesk ---------- */
+  const omniPage = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
+  const omniUserPanel = '#info_user_info_panel';
+  const omniSuperuserSelector = omniUserPanel + ' input' + OMNI_FIELDS.superuser + '[type="checkbox"]';
+
+  function editableOmniSuperuser() {
+    return Array.from(document.querySelectorAll(omniSuperuserSelector)).find(function (input) {
+      return !input.matches(':disabled') && isVisible(input.closest('.icheckbox_square-blue') || input);
+    });
   }
 
-  async function runAdminFill(data, ok, miss) {
+  function setOmniSuperuser() {
+    const input = editableOmniSuperuser();
+    if (!input) return false;
+    if (!input.checked) {
+      const helper = input.parentElement.querySelector('.iCheck-helper');
+      if (helper) helper.click();
+      if (input.isConnected && !input.checked) {
+        const widget = omniPage.jQuery && omniPage.jQuery(input);
+        if (helper && widget && widget.data('iCheck')) widget.iCheck('check');
+        else input.click();
+      }
+    }
+    // Обработчик события может заменить блок карточки, поэтому читаем поле заново.
+    const current = editableOmniSuperuser();
+    return !!(current && current.checked);
+  }
+
+  async function runAdminFill(data, ok, miss, caseUrl) {
     if (!ADMIN_LOOKUP) return;
     if (!data.amoLeadId && !data.amoContactId && !data.cardAmoId && !data.roistat
         && !(data.emails || []).length && !(data.cardEmails || []).length) {
@@ -938,6 +950,7 @@
       }
     }
 
+    if (!sameOmniCard(caseUrl)) return;
     if (links.length) {
       data.admin = links.map(function (l) { return l.url; });
       data.isSuper = !!r.isSuper;
@@ -949,11 +962,7 @@
       if (links.length > 1) {
         try { GM_setClipboard(data.admin.join('\n')); } catch (e) {}
       }
-      if (r.isSuper) {
-        const cb = checkOmniCheckbox(OMNI_FIELDS.superuser);
-        if (cb.ok) ok.push('СУПЕРЮЗЕР ✓');
-        else miss.push('СУПЕРЮЗЕР — ' + (cb.why || 'галочка не поставилась'));
-      }
+      return !!r.isSuper;
     } else if (r.error === 'NOAUTH') {
       miss.push(RU.admin + ' — админка не пустила (открой www.eduson.tv и залогинься, потом жми снова)');
     } else if (r.error) {
@@ -2746,20 +2755,100 @@
       ok.push(ruName + ' — уже в карточке');
     }
   }
-  // Сам жмёт «Сохранить» в карточке OmniDesk (ссылки <a class="info_save">сохранить</a>)
-  function clickOmniSave() {
-    const saves = Array.prototype.filter.call(
-      document.querySelectorAll('a.info_save, .info_save'),
-      function (el) { return isVisible(el); }
-    );
-    if (!saves.length) return false;
-    // ОДИН клик на ссылку. Раньше было el.click() + ещё dispatchEvent(click) — страница получала
-    // два «Сохранить» подряд, уходили два запроса одновременно, и сервер, не видя в базе новую
-    // почту ни в одном из них, записывал её дважды (дубль в карточке).
-    saves.forEach(function (el) {
-      try { el.click(); } catch (e) {}
-    });
-    return true;
+  function omniSaveButton() {
+    return Array.from(document.querySelectorAll(omniUserPanel + ' .info_save')).find(isVisible);
+  }
+
+  function sameOmniCard(caseUrl) {
+    return location.href.split('#')[0] === caseUrl;
+  }
+
+  async function waitForOmniCard(caseUrl, ready, maxMs) {
+    const deadline = Date.now() + maxMs;
+    while (sameOmniCard(caseUrl)) {
+      if (ready()) return true;
+      if (Date.now() >= deadline) break;
+      await sleep(100);
+    }
+    return false;
+  }
+
+  async function readSavedOmniSuperuser(caseUrl) {
+    try {
+      // OmniDesk рисует «да» до завершения SaveUserData. Читаем заново с сервера.
+      const response = await fetch(caseUrl, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      if (!response.ok || response.redirected || !sameOmniCard(caseUrl)) return null;
+      const card = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const input = card.querySelector(omniSuperuserSelector);
+      const value = card.querySelector(omniUserPanel + ' .a17_additional_fields[data-field_id="10307"] > p');
+      const label = value ? value.textContent.trim() : '';
+      if (/^(да|yes|[✓✔])$/i.test(label)) return true;
+      if (/^(нет|no)$/i.test(label)) return false;
+      if (input) return input.checked;
+    } catch (e) {
+      // Карточка может быть недоступна после сохранения, например при потере сессии.
+    }
+    return null;
+  }
+
+  async function saveOmniSuperuser(caseUrl, ok, miss) {
+    const pendingSave = () => omniPage.xajax_process?.ajax_SaveUserData;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!(await waitForOmniCard(caseUrl, () => !pendingSave(), 12000))) {
+        miss.push('СУПЕРЮЗЕР — OmniDesk ещё сохраняет карточку, проверь галочку после ответа');
+        return;
+      }
+      if (!sameOmniCard(caseUrl)) return;
+      if (attempt && !(await ensureOmniEditMode())) {
+        miss.push('СУПЕРЮЗЕР — после сохранения галочки нет, открой редактирование и поставь вручную');
+        return;
+      }
+      await waitForOmniCard(caseUrl, () => omniSaveButton() && setOmniSuperuser(), 3000);
+      if (!sameOmniCard(caseUrl)) return;
+      if (pendingSave()) {
+        miss.push('СУПЕРЮЗЕР — карточка уже сохраняется, проверь галочку после ответа');
+        return;
+      }
+      // Обновляем поле в том же проходе, в котором кнопка считывает весь бланк.
+      const checked = editableOmniSuperuser()?.checked || setOmniSuperuser();
+      if (!checked) {
+        miss.push('СУПЕРЮЗЕР — галочка не поставилась, проверь поле и сохрани карточку вручную');
+        return;
+      }
+      const save = omniSaveButton();
+      if (!save) {
+        miss.push('💾 кнопка «Сохранить» не нашлась — сохрани вручную');
+        return;
+      }
+      save.click();
+      const request = pendingSave();
+      const xhr = request?.request;
+      if (!xhr) {
+        miss.push('💾 OmniDesk не начал сохранение — проверь обязательные поля карточки');
+        return;
+      }
+      if (!(await waitForOmniCard(caseUrl, () => pendingSave() !== request, 12000))) {
+        miss.push('💾 OmniDesk не подтвердил сохранение — проверь карточку после ответа');
+        return;
+      }
+      if (request.aborted || xhr.status < 200 || xhr.status >= 300) {
+        miss.push('💾 OmniDesk вернул ошибку сохранения — проверь карточку');
+        return;
+      }
+
+      if (!attempt) ok.push('💾 Сохранено');
+      const saved = await readSavedOmniSuperuser(caseUrl);
+      if (!sameOmniCard(caseUrl)) return;
+      if (saved === true) {
+        ok.push('СУПЕРЮЗЕР ✓' + (attempt ? ' (после повторного сохранения)' : ''));
+        return;
+      }
+      if (saved === null) {
+        miss.push('СУПЕРЮЗЕР — не удалось подтвердить галочку по сохранённой карточке');
+        return;
+      }
+    }
+    miss.push('СУПЕРЮЗЕР — после повторного сохранения галочки нет, поставь вручную');
   }
 
   // Карточка клиента в OmniDesk редактируется по ссылке «редактировать»
@@ -2767,19 +2856,16 @@
   // не превратилось в виджет Select2. Нажимаем сами, если нужно.
   async function ensureOmniEditMode() {
     if (!IS_OMNI) return true;
-    const saveShown = function () {
-      return Array.prototype.some.call(document.querySelectorAll('a.info_save'), isVisible);
-    };
-    if (saveShown()) return true;
+    if (omniSaveButton()) return true;
     const editLink = Array.prototype.find.call(
-      document.querySelectorAll('.info_edit, a[class*="edit"]'),
+      document.querySelectorAll(omniUserPanel + ' .info_edit'),
       function (el) { return isVisible(el) && /редактир|изменить/i.test(el.textContent || ''); }
     );
-    if (!editLink) return saveShown();
+    if (!editLink) return false;
     try { editLink.click(); } catch (e) {}
-    for (let i = 0; i < 20 && !saveShown(); i++) await sleep(150);
+    for (let i = 0; i < 20 && !omniSaveButton(); i++) await sleep(150);
     await sleep(500); // дать Select2 в поле почты доинициализироваться
-    return saveShown();
+    return !!omniSaveButton();
   }
 
   // Что из data.emails / data.phones уже видно в карточке OmniDesk (чтобы не вписывать снова).
@@ -2826,6 +2912,7 @@
   }
   async function fillInputsFromDataInner(data, prefix) {
     const ok = [], miss = [], soft = [];   // soft = «не смогла, но не страшно — допиши руками»
+    const caseUrl = location.href.split('#')[0];
     if (data && data.emails) {
       const seenClean = new Set();
       data.emails = data.emails.map(cleanEmailValue).filter(function (e) {
@@ -2843,6 +2930,7 @@
     const preCardPhones = IS_OMNI ? cardValueSet('phone') : new Set();
     if (IS_OMNI) {
       const edit = await ensureOmniEditMode();
+      if (!sameOmniCard(caseUrl)) return;
       if (!edit) miss.push('карточка не в режиме «редактировать» — нажми «редактировать» в блоке ДАННЫЕ ПОЛЬЗОВАТЕЛЯ');
     }
     let courseLabel = '';
@@ -2933,17 +3021,26 @@
       miss.push(RU.phone + ' — в амо пусто');
     }
     // АДМИНКА + галочка СУПЕРЮЗЕР — пропускаем, если клиент ещё не покупал курс.
+    let shouldSetSuperuser = false;
     if (data.noPurchase) {
       ok.push(RU.admin + ' + СУПЕРЮЗЕР — пропущено (клиент не покупал)');
     } else {
-      await runAdminFill(data, ok, miss);
+      shouldSetSuperuser = await runAdminFill(data, ok, miss, caseUrl);
     }
-    // Скрипт сам жмёт «Сохранить» (если хоть что-то заполнилось)
-    if (ok.length) {
+    if (!sameOmniCard(caseUrl)) return;
+    if (IS_OMNI && shouldSetSuperuser) {
+      try { await saveOmniSuperuser(caseUrl, ok, miss); }
+      catch (e) { miss.push('СУПЕРЮЗЕР — не удалось сохранить галочку: ' + ((e && e.message) || e)); }
+    } else if (ok.length) {
       await sleep(400);
-      if (clickOmniSave()) ok.push('💾 Сохранено');
-      else miss.push('💾 кнопка «Сохранить» не нашлась — сохрани вручную');
+      if (!sameOmniCard(caseUrl)) return;
+      const save = omniSaveButton();
+      if (save) {
+        save.click();
+        ok.push('💾 Сохранено');
+      } else miss.push('💾 кнопка «Сохранить» не нашлась — сохрани вручную');
     }
+    if (!sameOmniCard(caseUrl)) return;
     // Если почта не вписалась сама (виджет OmniDesk) — кладём её в буфер, чтобы куратор просто вставил.
     if (soft.some(function (s) { return /email/i.test(s); }) && data.emails && data.emails.length) {
       try { GM_setClipboard(data.emails.join(', ')); soft.push('почта скопирована в буфер — вставь в поле EMAIL (Ctrl+V)'); } catch (e) {}
@@ -3007,7 +3104,13 @@
     if (!d) { toast('Сначала нажми «Заполнить из амо».', 'warn'); return; }
     toast('Ищу ссылку в админке Эдюсона…', 'info', 6000);
     const ok = [], miss = [];
-    await runAdminFill(d, ok, miss);
+    const caseUrl = location.href.split('#')[0];
+    const shouldSetSuperuser = await runAdminFill(d, ok, miss, caseUrl);
+    if (!sameOmniCard(caseUrl)) return;
+    if (shouldSetSuperuser) {
+      if (setOmniSuperuser()) ok.push('СУПЕРЮЗЕР ✓');
+      else miss.push('СУПЕРЮЗЕР — галочка не поставилась');
+    }
     GM_setValue(STORE_KEY, d);
     updateErrorIcon(miss, ok);
     toast('АДМИНКА:\n' +
@@ -3811,7 +3914,7 @@
      не конфликтует (все имена локальные). Кнопка-чат 💬 сама встаёт в общий ряд #eduson-hdr-btns. */
   (function () {
     'use strict';
-  const VER = '1.48.0'; // синхр. с Хэлпером
+  const VER = '1.62.3'; // синхр. с Хэлпером
   const ON_OMNI = /(^|\.)omnidesk\.ru$/.test(location.hostname);
   const TAG = '[curator-tools]';
   const ACC = '#0284C7';
@@ -3825,7 +3928,7 @@
   const CLUSTERS = {
     'Менеджмент': {
       product: { name: 'Александр Зырянов', tag: '@alexanderzyryanov' },
-      lead: { name: 'Наталья Сухаг', tag: '@nataliya_suhag' },
+      lead: { name: 'Алиса Арцыман', tag: '@alicearts' },
       kw: ['коммерческ', 'генеральн', 'исполнительн', ' ceo', 'роп ', 'управление командами', 'управление командой',
            'директор по продаж', 'менеджер отдела продаж', 'менеджер по продаж', 'отдел продаж', 'soft skills',
            'софт скилл', 'софт-скилл', 'управление продажами', 'тайм-менеджмент', 'тайм менеджмент',
