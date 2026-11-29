@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Refund Master (Возврат-мастер)
 // @namespace    eduson-refund-master
-// @version      1.57.1
+// @version      1.57.2
 // @description  Помощник по возвратам: собирает данные из amoCRM (ФИО клиента — из карточки OmniDesk, при неполном имени добирает из админки Эдюсон); широкая панель в две колонки (анкета + данные амо + строка таблицы слева; после переговоров + ТГ + Weeek справа); строка таблицы одной вставкой A→X; сообщения ТГ/РГ/Weeek по сценарию кейса.
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -2667,6 +2667,7 @@
 
     // Текущий сценарий кейса (пересчитывается в updateScenario). Пусто, пока не знаем дату.
     let curScen = '', _rkClusterApplied = '';
+    let messageCluster = '';
     const markScen = () => {
       const k = omniCardField(4660) || '';
       for (const mark in KURS_MARK) { if (k.indexOf(mark) !== -1) return KURS_MARK[mark]; }
@@ -2905,9 +2906,11 @@
     mkField(amoFields, 'payType', 'Форма оплаты', 'auto', { list: PAY_FORMS, onChange: amoChg });
     mkField(amoFields, 'amount', 'Сумма оплаты (Бюджет амо)', 'auto', { onChange: amoChg });
     mkField(amoFields, 'cluster', 'Кластер', 'auto', { list: CLUSTERS, onChange: () => {
+      messageCluster = T.cluster;
       T.producer = PRODUCERS[T.cluster] || '';
       if (inputs.producer) inputs.producer.value = T.producer;
       renderAmoCard();
+      if (tgRefreshHook) tgRefreshHook();
     } });
     mkField(amoFields, 'accessDate', 'Дата выдачи доступа (= покупка)', 'auto', { ph: 'дд.мм.гггг', onChange: () => { renderAmoCard(); onDate(); } });
     mkField(amoFields, 'mop', 'МОП — кто продал курс', 'auto', { onChange: amoChg });
@@ -2918,6 +2921,7 @@
       const setF = (k, v) => { T[k] = v || ''; const f = inputs[k]; if (f && f._fill) f._fill(T[k]); else if (f) f.value = T[k]; };
       const prevAmt = T.amount;
       setF('course', d.course); setF('payType', d.payType); setF('amount', d.amount); setF('cluster', d.cluster);
+      messageCluster = T.cluster;
       followAmount(prevAmt);   // «Сумма возврата» идёт за суммой выбранной заявки (если её не меняли руками)
       if (d.purchaseDate) { T.accessDate = d.purchaseDate; if (inputs.accessDate) inputs.accessDate.value = d.purchaseDate; }
       T.amoLink = 'https://' + AMO_SUBDOMAIN + '.amocrm.ru/leads/detail/' + d.id;
@@ -3582,8 +3586,25 @@
 
     // Блоки «РГ» и «Продакту»: сворачиваются по клику на заголовок; внутри виден и правится текст сообщения.
     // Пока куратор сам ничего не менял, текст пересобирается при открытии вкладки и при смене данных;
-    // после ручной правки — не трогаем, пока не нажмёшь «собрать заново».
+    // После ручной правки обновляется только хэштег кластера.
     // «✍️【…】» — места, куда надо вписать своё: при копировании они уходят жирным.
+    const clusterHashtag = () => {
+      // В сценариях ресейла и детских курсов T.cluster может подменяться для строки таблицы.
+      const cluster = clean(messageCluster || T.cluster);
+      if (/^(it|ит)$/i.test(cluster)) return '#ИТ';
+      const tag = cluster.replace(/[^\p{L}\p{M}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
+      return tag ? '#' + tag : '';
+    };
+    const withClusterHashtag = (text, previousTag, tag) => {
+      if (!previousTag && !tag) return text;
+      const lines = text.trimEnd().split('\n');
+      if (tag && tag === previousTag && lines[lines.length - 1].trim() === tag) return text;
+      const previous = previousTag ? lines.findLastIndex(line => line.trim() === previousTag) : -1;
+      if (previous !== -1) lines.splice(previous, 1);
+      const body = lines.join('\n').trimEnd();
+      if (!tag || lines[lines.length - 1]?.trim() === tag) return body;
+      return body ? body + '\n\n' + tag : tag;
+    };
     const msgHtml = (txt) => {
       var x = String(txt).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       x = x.replace(/ ?✍️【([^】]*)】/g, function (m, g) { return ' <b>✍️ ' + g + '</b>'; });
@@ -3608,12 +3629,23 @@
       flashCopied(ok ? '✓ скопировано' : 'не скопировалось', !ok);
     };
     const mkMsgEditor = (body, getText, guard, okMsg) => {
-      let dirty = false;
+      let dirty = false, lastTag = '';
       const area = el('textarea', S.input + 'min-height:120px;font-size:11.5px;line-height:1.5;resize:none;overflow:hidden;margin-top:4px;');
       // окно подгоняется под весь текст сразу (без прокрутки внутри); в свёрнутом блоке считать нечего — подгоняем при раскрытии
       const fit = () => { if (!area.offsetParent) return; area.style.height = 'auto'; area.style.height = (area.scrollHeight + 4) + 'px'; };
       area.addEventListener('input', () => { dirty = true; fit(); });
-      const refresh = (force) => { if (force || !dirty) { area.value = getText(); if (force) dirty = false; } fit(); };
+      const refresh = (force, forCopy) => {
+        const tag = clusterHashtag();
+        if (force || !dirty) {
+          area.value = withClusterHashtag(getText(), '', tag);
+          dirty = false;
+        } else if (forCopy || tag !== lastTag) {
+          const text = withClusterHashtag(area.value, lastTag, tag);
+          if (text !== area.value) area.value = text;
+        }
+        lastTag = tag;
+        fit();
+      };
       body.appendChild(area);
       const row = el('div', 'display:flex;gap:6px;align-items:center;margin-top:6px;');
       const btn = el('button', S.big, 'Скопировать сообщение');
@@ -3621,7 +3653,7 @@
       const reset = el('span', 'font-size:11px;color:#6B7280;text-decoration:underline;cursor:pointer;white-space:nowrap;', '↺ собрать заново');
       reset.title = 'Стереть мои правки и собрать текст заново из данных';
       reset.onclick = () => refresh(true);
-      btn.onclick = () => { if (guard && !guard()) return; refresh(false); copyRich(area.value, okMsg); };
+      btn.onclick = () => { if (guard && !guard()) return; refresh(false, true); copyRich(area.value, okMsg); };
       row.appendChild(btn); row.appendChild(reset);
       body.appendChild(row);
       return { area, btn, refresh, fit };
@@ -4951,7 +4983,12 @@
         if (!d) throw new Error('пустой сбор');
         T.amoLink = d.amoLink; T.omniLink = d.omniLink; T.purchaseDate = d.purchaseDate; T.mopFromNote = d.mopFromNote;
         const setF = (k, v) => { if (v) { T[k] = v; if (inputs[k] && inputs[k]._fill) inputs[k]._fill(v); else if (inputs[k]) inputs[k].value = v; } };
-        setF('name', d.name); setF('course', d.course); setF('cluster', d.cluster);
+        setF('name', d.name); setF('course', d.course);
+        if (d.dealId || d.cluster) {
+          T.cluster = d.cluster || '';
+          messageCluster = T.cluster;
+          inputs.cluster._fill(T.cluster);
+        }
         setF('payType', d.payType); setF('amount', d.amount); setF('mop', d.mop);
         if (d.purchaseDate) setF('accessDate', d.purchaseDate);
         // Тег РГ — по МОПу (кто продал). Не затираем то, что куратор уже вписал.
@@ -5182,7 +5219,7 @@
   if (location.hostname === 'docs.google.com') {
     if (location.pathname.indexOf(CALC_ID) >= 0) calcWorker();   // вкладка калькулятора, открытая мастером
   } else if (location.hostname.endsWith('omnidesk.ru')) {
-    console.log(TAG, 'запущен, версия ' + '1.34.7');
+    console.log(TAG, 'запущен, версия 1.57.2');
     keepSynced(function () {
       removeLauncher();
       ensureMenuItem();
