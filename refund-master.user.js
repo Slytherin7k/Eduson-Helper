@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Refund Master (Возврат-мастер)
 // @namespace    eduson-refund-master
-// @version      1.58.3
+// @version      1.58.4
 // @description  Помощник по возвратам: собирает данные из amoCRM (ФИО клиента — из карточки OmniDesk, при неполном имени добирает из админки Эдюсон); широкая панель в две колонки (анкета + данные амо + строка таблицы слева; после переговоров + ТГ + Weeek справа); строка таблицы одной вставкой A→X; сообщения ТГ/РГ/Weeek по сценарию кейса.
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -3961,8 +3961,7 @@
     const asQueue = [];   // {file, state: 'queued' | 'up' | 'done' | 'err', msg}
     // Прикрепленное заявление переводит карточку в «Заявление получено» даже для типа «Нет/Да»,
     // где по одной таблице колонку не определить (заявление нужно только при частичном возврате).
-    const hasStatementFile = () => !!(T.statementAttached ||
-      asQueue.some(x => x.state === 'queued' || x.state === 'up' || x.state === 'done'));
+    const hasStatementFile = () => !!(T.statementAttached || asQueue.some(x => x.state === 'done'));
     // Нужно ли заявление (определяет колонку Асаны): true / false / null — тип оплаты не выбран или не найден в таблице.
     const needZayav = () => {
       if (payTypeUnset()) return null;
@@ -5102,7 +5101,7 @@
   if (location.hostname === 'docs.google.com') {
     if (location.pathname.indexOf(CALC_ID) >= 0) calcWorker();   // вкладка калькулятора, открытая мастером
   } else if (location.hostname.endsWith('omnidesk.ru')) {
-    console.log(TAG, 'запущен, версия 1.58.3');
+    console.log(TAG, 'запущен, версия 1.58.4');
     keepSynced(function () {
       removeLauncher();
       ensureMenuItem();
