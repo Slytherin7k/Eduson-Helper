@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Refund Master (Возврат-мастер)
 // @namespace    eduson-refund-master
-// @version      1.58.2
+// @version      1.58.3
 // @description  Помощник по возвратам: собирает данные из amoCRM (ФИО клиента — из карточки OmniDesk, при неполном имени добирает из админки Эдюсон); широкая панель в две колонки (анкета + данные амо + строка таблицы слева; после переговоров + ТГ + Weeek справа); строка таблицы одной вставкой A→X; сообщения ТГ/РГ/Weeek по сценарию кейса.
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -2238,6 +2238,7 @@
       deals: [], dealId: pick('dealId', ''),
       calcHours: pick('calcHours', ''), calcDays: pick('calcDays', ''),
       calcPay: pick('calcPay', ''), calcPayTouched: !!cs.calcPayTouched, calcPaid: pick('calcPaid', ''), calcRate: pick('calcRate', ''),   // окончательный расчёт
+      statementAttached: !!cs.statementAttached,
       payTypeSel: pick('payTypeSel', ''),
       wkPrio: pick('wkPrio', ''), wkTag: pick('wkTag', ''),   // приоритет и тег карточки Weeek — выбирает куратор ('' = по умолчанию)
       scenOverride: '',   // сценарий при каждом открытии — «авто»; ручной выбор не запоминаем
@@ -2253,7 +2254,7 @@
       clearTimeout(saveT);
       saveT = setTimeout(() => {
         const keep = {};
-        ['curator', 'status', 'claimDate', 'progress', 'reason', 'clientComment', 'result', 'agreedSum', 'rowNumber', 'sentRow', 'approveLink', 'asanaUrl', 'asanaGid', 'asanaDate', 'rgTag', 'dealId', 'calcHours', 'calcDays', 'calcPay', 'calcPayTouched', 'calcPaid', 'calcRate', 'payTypeSel', 'wkPrio', 'wkTag']
+        ['curator', 'status', 'claimDate', 'progress', 'reason', 'clientComment', 'result', 'agreedSum', 'rowNumber', 'sentRow', 'approveLink', 'asanaUrl', 'asanaGid', 'asanaDate', 'rgTag', 'dealId', 'calcHours', 'calcDays', 'calcPay', 'calcPayTouched', 'calcPaid', 'calcRate', 'statementAttached', 'payTypeSel', 'wkPrio', 'wkTag']
           .forEach(k => { keep[k] = T[k]; });
         try { GM_setValue(CASE_KEY, JSON.stringify(keep)); } catch (e) { /* ignore */ }
       }, 300);
@@ -3956,11 +3957,19 @@
     const asanaNotes = () => [
       'Куратор: ' + clean(T.curator),
     ].join('\n');
+    // Файлы к карточке Weeek: выбраны до создания — ждут в очереди, после создания — грузятся сразу.
+    const asQueue = [];   // {file, state: 'queued' | 'up' | 'done' | 'err', msg}
+    // Прикрепленное заявление переводит карточку в «Заявление получено» даже для типа «Нет/Да»,
+    // где по одной таблице колонку не определить (заявление нужно только при частичном возврате).
+    const hasStatementFile = () => !!(T.statementAttached ||
+      asQueue.some(x => x.state === 'queued' || x.state === 'up' || x.state === 'done'));
     // Нужно ли заявление (определяет колонку Асаны): true / false / null — тип оплаты не выбран или не найден в таблице.
     const needZayav = () => {
       if (payTypeUnset()) return null;
       const row = _payTypeRows && _payTypeRows.find(r => payTypeLabel(r) === T.payTypeSel);
-      return row ? /^да/i.test(row.zayav) : null;
+      if (!row) return null;
+      if (hasStatementFile()) return true;
+      return /^да/i.test(row.zayav);
     };
     const asanaBlock = mkBlock(asanaPane, 'Карточка в Weeek', true);
     const asInfo = el('div', 'font-size:11px;line-height:1.6;color:#374151;');
@@ -4168,7 +4177,6 @@
     asFallback.appendChild(rowA);
 
     // ---- файлы к карточке Асаны (до создания — ждут в очереди, после — грузятся сразу) ----
-    const asQueue = [];   // {file, state: 'queued' | 'up' | 'done' | 'err', msg}
     const asFileInp = el('input', 'display:none'); asFileInp.type = 'file'; asFileInp.multiple = true;
     const bAttach = el('button', S.big, 'Прикрепить файл к карточке');
     attachBtnRef = bAttach;
@@ -4201,9 +4209,30 @@
         renderFiles();
       }
       const bad = asQueue.filter(x => x.state === 'err').length;
+      const uploaded = asQueue.some(x => x.state === 'done');
+      let moveError = '';
+      if (uploaded) {
+        T.statementAttached = true; saveCase();
+        try {
+          await weeekApi('POST', '/tm/tasks/' + T.asanaGid + '/locations',
+            { projectId: WEEEK_PROJECT, boardColumnId: WEEEK_COLS['Заявление получено'] });
+        } catch (e) { moveError = asErr(e); }
+        renderAsana();
+      }
       if (asQueue.length) {
-        statusBox.style.color = bad ? '#B45309' : '#15803D';
-        statusBox.textContent = bad ? '⚠️ Часть файлов не загрузилась — см. список под кнопкой.' : '✓ Файлы прикреплены к карточке.';
+        if (bad) {
+          statusBox.style.color = '#B45309';
+          statusBox.textContent = '⚠️ Часть файлов не загрузилась — см. список под кнопкой.';
+        } else if (moveError) {
+          statusBox.style.color = '#B45309';
+          statusBox.textContent = '⚠️ Файлы прикреплены, но не удалось перевести карточку в «Заявление получено»: ' + moveError + '. Переведи вручную.';
+        } else if (uploaded) {
+          statusBox.style.color = '#15803D';
+          statusBox.textContent = '✓ Файлы прикреплены, карточка переведена в «Заявление получено».';
+        } else {
+          statusBox.style.color = '#15803D';
+          statusBox.textContent = '✓ Файлы прикреплены к карточке.';
+        }
       }
     };
     bAttach.onclick = () => asFileInp.click();
@@ -4216,6 +4245,8 @@
     asanaBlock.insertBefore(asFileInp, bAsanaCreate);   // «Прикрепить файл» — ПЕРЕД «Создать карточку»
     asanaBlock.insertBefore(bAttach, bAsanaCreate);
     asanaBlock.insertBefore(asFileList, bAsanaCreate);
+    asanaBlock.insertBefore(el('div', 'font-size:10.5px;color:#6B7280;line-height:1.4;margin-top:3px;',
+      'Прикрепленное заявление автоматически переводит карточку в «Заявление получено».'), bAsanaCreate);
 
     // ---- Блокировка курса студента в админке (Archived; ничего не удаляем) ----
     blockBlockEl = mkBlock(recPane, 'Блокировка курса в админке', true);
@@ -5071,7 +5102,7 @@
   if (location.hostname === 'docs.google.com') {
     if (location.pathname.indexOf(CALC_ID) >= 0) calcWorker();   // вкладка калькулятора, открытая мастером
   } else if (location.hostname.endsWith('omnidesk.ru')) {
-    console.log(TAG, 'запущен, версия 1.58.2');
+    console.log(TAG, 'запущен, версия 1.58.3');
     keepSynced(function () {
       removeLauncher();
       ensureMenuItem();
