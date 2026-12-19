@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         Eduson Refund Master (Возврат-мастер)
 // @namespace    eduson-refund-master
-// @version      1.58.0
+// @version      1.58.1
 // @description  Помощник по возвратам: собирает данные из amoCRM (ФИО клиента — из карточки OmniDesk, при неполном имени добирает из админки Эдюсон); широкая панель в две колонки (анкета + данные амо + строка таблицы слева; после переговоров + ТГ + Weeek справа); строка таблицы одной вставкой A→X; сообщения ТГ/РГ/Weeek по сценарию кейса.
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
 // @updateURL    https://raw.githubusercontent.com/Slytherin7k/Eduson-Helper/main/refund-master.user.js
 // @downloadURL  https://raw.githubusercontent.com/Slytherin7k/Eduson-Helper/main/refund-master.user.js
 // @match        https://*.omnidesk.ru/*
+// @match        https://docs.google.com/spreadsheets/d/11GNvwRy-fJwL2zg1KZbGouXzy5XXvJBlKXvtCHdgFfg/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addValueChangeListener
@@ -39,6 +40,7 @@
   // запрос идёт как XHR. Читаем ТОЛЬКО чтобы посчитать, где заканчиваются данные.
   const SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/' + SHEET_ID +
     '/gviz/tq?tqx=out:csv&gid=' + SHEET_GID;
+  const CALC_URL = 'https://docs.google.com/spreadsheets/d/11GNvwRy-fJwL2zg1KZbGouXzy5XXvJBlKXvtCHdgFfg/edit?gid=0#gid=0';
   const CUTOFF_DATE = new Date(2026, 5, 5); // 05.06.2026 — с этой даты сумму считают в калькуляторе
 
   // Асана: карточки возвратов. ТЕСТ: пока пусто — кнопка «Создать карточку» не работает, чтобы случайно
@@ -406,6 +408,212 @@
       waitAlive();
     });
   }
+  /* ============ ЗАПИСЬ В GOOGLE-КАЛЬКУЛЯТОР (лист куратора) ============
+     Тот же приём, что и для таблицы возвратов: мастер на OmniDesk кладёт задание в GM_setValue, а вкладка калькулятора
+     (открытая мастером, rmauto=1) встаёт на ячейку, вставляет столбец значений «как Ctrl+V» и сверяет «Итого к возврату».
+     Ключи rm3_calc_*. Один лист на куратора (название листа = ФИО; у Нины Пилипенко лист «Валикова Нина»). */
+  const PRELIM_COMM_PCT = 0.03;
+  const CALC_ID = '11GNvwRy-fJwL2zg1KZbGouXzy5XXvJBlKXvtCHdgFfg';
+  const CALC_SHEET_GIDS = {
+    'Астанина Наталья': '0', 'Перова Кристина': '275787535', 'Хациева Расита': '1063839769', 'Руденко Диана': '1477527828',
+    'Донцова Ольга': '626782997', 'Пилипенко Нина': '2028694928', 'Косьянова Юлия': '1653698740', 'Цурикова Юлия': '1613973097',
+    'Фомина Дарья': '107345549', 'Романенко Вадим': '2011870216', 'Белякова Валерия': '1133222434', 'Емельянова Дина': '177768578',
+  };
+
+  function calcWorker() {
+    if (!/[?&]rmauto=1/.test(location.search)) return;   // работает только вкладка, которую открыл мастер
+    const tok = Math.random().toString(36).slice(2);
+    const beat = function () { try { GM_setValue('rm3_calc_alive', JSON.stringify({ t: Date.now(), tok: tok })); } catch (e) { /* ignore */ } };
+    beat(); setInterval(beat, 2000);
+    const imGone = function () { try { GM_setValue('rm3_calc_alive', JSON.stringify({ t: 0, tok: tok })); } catch (e) { /* ignore */ } };
+    window.addEventListener('pagehide', imGone); window.addEventListener('beforeunload', imGone);
+    let busy = false, jobsDone = 0, lastAct = Date.now();
+    setInterval(function () {
+      if (busy) return;
+      if (Date.now() - lastAct > (jobsDone ? 20000 : 240000)) { imGone(); try { window.close(); } catch (e) { /* ignore */ } }
+    }, 5000);
+    const seen = {};
+    const nameVal = function () {
+      const e = document.querySelector('#t-name-box'); if (!e) return '';
+      return String((e.value !== undefined && e.value !== '') ? e.value : (e.innerText || e.textContent || '')).trim().toUpperCase();
+    };
+    async function gotoCell(gid, addr) {
+      if (nameVal() === addr) return true;
+      location.hash = 'gid=' + gid + '&range=' + addr;
+      for (let i = 0; i < 16; i++) { await shSleep(250); if (nameVal() === addr) return true; }
+      const e = document.querySelector('#t-name-box');
+      if (e) {
+        try {
+          e.focus(); if (e.select) e.select();
+          document.execCommand('selectAll'); document.execCommand('insertText', false, addr);
+          ['keydown', 'keypress', 'keyup'].forEach(function (t) {
+            e.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          });
+        } catch (x) { /* ignore */ }
+        for (let i = 0; i < 14; i++) { await shSleep(250); if (nameVal() === addr) return true; }
+      }
+      return nameVal() === addr;
+    }
+    function pasteText(text) {
+      const ed = document.querySelector('#waffle-rich-text-editor');
+      if (!ed) return false;
+      try { ed.focus(); } catch (e) { /* ignore */ }
+      const dt = new DataTransfer(); dt.setData('text/plain', text);
+      const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+      ed.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }
+    function readCell(gid, addr) {
+      const u = 'https://docs.google.com/spreadsheets/d/' + CALC_ID + '/gviz/tq?tqx=out:csv&gid=' + gid + '&range=' + addr + ':' + addr + '&_cb=' + Date.now();
+      const fetched = fetch(u, { credentials: 'include' }).then(function (r) { return r.text(); });
+      const timeout = shSleep(15000).then(function () { throw new Error('таблица не отдала ячейку за 15 секунд'); });
+      return Promise.race([fetched, timeout]).then(function (t) {
+        if (/<!doctype|<html|accounts\.google\.com/i.test(String(t).slice(0, 400))) throw new Error('нужен вход в Google');
+        return (shParseCsvRow(t)[0] || '').trim();
+      });
+    }
+    // Где на листе блоки: строки ищем по названиям в столбце B (листы кураторов бывают разной формы,
+    // и в калькулятор добавляют новые строки — жёсткие номера строк ломаются). Читаем B1:B70 по ячейке.
+    const LAYOUT_ORDER = [/^оплаченная сумма/, /ак\.\s*ч/, /дней/, /дата открытия/, /дата обращения/, /комиссия/];
+    async function findLayout(gid) {
+      const N = 70, lab = [];
+      for (let r0 = 1; r0 <= N; r0 += 14) {
+        const part = [];
+        for (let r = r0; r < r0 + 14 && r <= N; r++) part.push(readCell(gid, 'B' + r).catch(function () { return ''; }));
+        (await Promise.all(part)).forEach(function (v) { lab.push(String(v || '').trim().toLowerCase()); });
+      }
+      const blocks = [];
+      for (let i = 0; i < lab.length; i++) {
+        if (!LAYOUT_ORDER[0].test(lab[i])) continue;
+        const okOrder = LAYOUT_ORDER.every(function (re, k) { return re.test(lab[i + k] || ''); });
+        let tot = -1;
+        for (let k = i + 1; k < lab.length; k++) {
+          if (LAYOUT_ORDER[0].test(lab[k])) break;
+          if (/^итого к возврату/.test(lab[k])) { tot = k; break; }
+        }
+        blocks.push({ paid: i + 1, total: tot + 1, okOrder: okOrder });
+      }
+      return blocks;
+    }
+    async function runJob(j) {
+      let cell = j.cell, expectCell = j.expectCell, text = j.text;
+      if (j.kind) {
+        const blocks = await findLayout(j.gid), b = blocks[j.kind === 'pre' ? 0 : 1];
+        if (!b) return { ok: false, msg: 'не нашла на листе блок «' + (j.kind === 'pre' ? 'Предварительный' : 'Окончательный') + ' расчёт» (строку «Оплаченная сумма»).' };
+        if (!b.okOrder) return { ok: false, msg: 'на листе поменялся порядок строк под «Оплаченная сумма» (строка ' + b.paid + ') — не записываю, чтобы не испортить.' };
+        if (b.total < 1) return { ok: false, msg: 'не нашла строку «Итого к возврату» под строкой ' + b.paid + '.' };
+        cell = 'C' + b.paid; expectCell = 'C' + b.total;
+        text = String(text).split('{PAID}').join(cell);
+      }
+      if (!(await gotoCell(j.gid, cell))) return { ok: false, msg: 'не смогла встать на ' + cell + ' (поле имени показывает «' + nameVal() + '»).' };
+      if (!pasteText(text)) return { ok: false, msg: 'калькулятор не принял вставку.' };
+      let got = '';
+      for (let i = 0; i < 8; i++) {
+        await shSleep(1300);
+        got = await readCell(j.gid, expectCell);
+        const v = shNum(got);
+        // по формуле может выйти минус, а калькулятор покажет 0 (удержание не больше суммы оплаты) — это тоже «сошлось»
+        if (isFinite(v) && (Math.abs(v - j.expect) < 0.02 || (j.expect < 0 && Math.abs(v) < 0.02))) return { ok: true, msg: 'записано и сверено' };
+      }
+      return { ok: false, msg: 'записала, но «Итого» в калькуляторе (' + expectCell + ') ' + (got || 'пусто') + ' вместо ' + j.expect + ' — проверь лист.' };
+    }
+    GM_addValueChangeListener('rm3_calc_job', function (name, oldV, newV) {
+      let j; try { j = JSON.parse(newV); } catch (e) { return; }
+      if (!j || !j.id || seen[j.id]) return;
+      if (j.to && j.to !== tok) return;
+      seen[j.id] = 1;
+      try { GM_setValue('rm3_calc_ack', JSON.stringify({ id: j.id, t: Date.now() })); } catch (e) { /* ignore */ }
+      (async function () {
+        busy = true;
+        let r;
+        try {
+          const guard = shSleep(75000).then(function () { return { ok: false, msg: 'вкладка калькулятора зависла.' }; });
+          r = await Promise.race([runJob(j), guard]);
+        } catch (e) { r = { ok: false, msg: 'ошибка: ' + ((e && e.message) || e) }; }
+        r.id = j.id;
+        try { GM_setValue('rm3_calc_res', JSON.stringify(r)); } catch (e) { /* ignore */ }
+        busy = false; jobsDone++; lastAct = Date.now();
+      })();
+    });
+  }
+
+  const _calcPending = {}, _calcAck = {};
+  let _calcListening = false;
+  function calcBeat() {
+    let v = GM_getValue('rm3_calc_alive', 0);
+    try { if (typeof v === 'string') v = JSON.parse(v); } catch (e) { v = { t: 0 }; }
+    if (v && typeof v === 'object') return { t: parseInt(v.t, 10) || 0, tok: v.tok || '' };
+    return { t: 0, tok: '' };
+  }
+  function calcAlive() { return Date.now() - calcBeat().t < 12000; }
+  function ensureCalcTab(gid, force) {
+    if (!force) {
+      if (calcAlive()) return;
+      const b = calcBeat(), closed = !!b.tok && b.t === 0;
+      const last = parseInt(GM_getValue('rm3_calc_opened', 0), 10) || 0;
+      if (!closed && Date.now() - last < 60000) return;
+    }
+    try { GM_setValue('rm3_calc_opened', Date.now()); } catch (e) { /* ignore */ }
+    const url = 'https://docs.google.com/spreadsheets/d/' + CALC_ID + '/edit?rmauto=1#gid=' + gid;
+    try { GM_openInTab(url, { active: false, insert: true }); }
+    catch (e) { try { window.open(url, '_blank'); } catch (e2) { /* ignore */ } }
+  }
+  // job: {gid, cell, text, expectCell, expect} → Promise<{ok,msg}>
+  function calcSheetSend(job) {
+    if (!_calcListening) {
+      _calcListening = true;
+      GM_addValueChangeListener('rm3_calc_res', function (n, o, v) {
+        let r; try { r = JSON.parse(v); } catch (e) { return; }
+        const cb = r && _calcPending[r.id]; if (cb) { delete _calcPending[r.id]; cb(r); }
+      });
+      GM_addValueChangeListener('rm3_calc_ack', function (n, o, v) {
+        let r; try { r = JSON.parse(v); } catch (e) { return; }
+        const cb = r && _calcAck[r.id]; if (cb) cb();
+      });
+    }
+    return new Promise(function (resolve) {
+      job.id = Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+      job.n = 0;
+      let finished = false, resT = 0, poll = 0, ackT = 0, acked = false, retries = 0;
+      const done = function (r) {
+        if (finished) return; finished = true;
+        clearTimeout(resT); clearTimeout(ackT); clearInterval(poll);
+        delete _calcPending[job.id]; delete _calcAck[job.id];
+        resolve(r);
+      };
+      _calcPending[job.id] = done;
+      _calcAck[job.id] = function () { acked = true; clearTimeout(ackT); };
+      const post = function () {
+        job.n++;
+        job.to = calcBeat().tok;
+        try { GM_setValue('rm3_calc_job', JSON.stringify(job)); } catch (e) { done({ ok: false, msg: 'не смогла передать задание.' }); return; }
+        clearTimeout(resT);
+        resT = setTimeout(function () { done({ ok: false, msg: 'калькулятор не ответил за 90 секунд.' }); }, 90000);
+        ackT = setTimeout(function () {
+          if (acked || finished) return;
+          if (retries >= 2) { done({ ok: false, msg: 'вкладка калькулятора не отвечает.' }); return; }
+          retries++;
+          clearTimeout(resT);
+          try { GM_setValue('rm3_calc_alive', JSON.stringify({ t: 0, tok: '' })); } catch (e) { /* ignore */ }
+          ensureCalcTab(job.gid, true);
+          waitAlive();
+        }, 10000);
+      };
+      const waitAlive = function () {
+        clearInterval(poll);
+        let waited = 0;
+        poll = setInterval(function () {
+          waited += 500;
+          if (calcAlive()) { clearInterval(poll); setTimeout(post, 1200); }
+          else if (waited > 90000) done({ ok: false, msg: 'калькулятор не открылся за 90 секунд (или в нём не работает скрипт).' });
+        }, 500);
+      };
+      if (calcAlive()) { post(); return; }
+      ensureCalcTab(job.gid);
+      waitAlive();
+    });
+  }
+
   // Запрос в API Асаны от имени куратора (нужен вход в app.asana.com в этом же браузере).
   // Заголовок X-Allow-Asana-Client — как у самого сайта Асаны.
   function asanaApi(method, path, bodyObj) {
@@ -1971,14 +2179,15 @@
       asanaUrl: pick('asanaUrl', ''), asanaGid: pick('asanaGid', ''), asanaDate: pick('asanaDate', ''),   // карточка Асаны этого кейса
       rgTag: pick('rgTag', ''),
       deals: [], dealId: pick('dealId', ''),
-      calcDays: pick('calcDays', ''),
+      calcHours: pick('calcHours', ''), calcDays: pick('calcDays', ''),
+      calcComm: pick('calcComm', ''), calcCommTouched: !!cs.calcCommTouched,
       payTypeSel: pick('payTypeSel', ''),
       wkPrio: pick('wkPrio', ''), wkTag: pick('wkTag', ''),   // приоритет и тег карточки Weeek — выбирает куратор ('' = по умолчанию)
       scenOverride: '',   // сценарий при каждом открытии — «авто»; ручной выбор не запоминаем
     };
-    // калькулятор: если по кейсу уже сохранен срок освоения — считаем, что куратор его проверил,
+    // калькулятор: если по кейсу уже сохранены ак.ч./дни — считаем, что куратор их проверил,
     // и не перетираем автоподстановкой из таблицы.
-    T.calcDurTouched = !!cs.calcDays;
+    T.calcDurTouched = !!(cs.calcHours && cs.calcDays);
     const inputs = {};
     const seedEmail = omniCardField(2) || grabSeedFromPage();
     const seedPhone = omniCardField(16);
@@ -1987,7 +2196,7 @@
       clearTimeout(saveT);
       saveT = setTimeout(() => {
         const keep = {};
-        ['curator', 'status', 'claimDate', 'progress', 'reason', 'clientComment', 'result', 'agreedSum', 'rowNumber', 'sentRow', 'approveLink', 'asanaUrl', 'asanaGid', 'asanaDate', 'rgTag', 'dealId', 'calcDays', 'payTypeSel', 'wkPrio', 'wkTag']
+        ['curator', 'status', 'claimDate', 'progress', 'reason', 'clientComment', 'result', 'agreedSum', 'rowNumber', 'sentRow', 'approveLink', 'asanaUrl', 'asanaGid', 'asanaDate', 'rgTag', 'dealId', 'calcHours', 'calcDays', 'calcComm', 'calcCommTouched', 'payTypeSel', 'wkPrio', 'wkTag']
           .forEach(k => { keep[k] = T[k]; });
         try { GM_setValue(CASE_KEY, JSON.stringify(keep)); } catch (e) { /* ignore */ }
       }, 300);
@@ -2888,6 +3097,12 @@
     // 5) Расчёт суммы возврата — только если куплено после 05.06
     calcBlock = mkBlock(calcPane, 'Расчёт суммы возврата (куплено после 05.06)');
     calcBlock.style.display = 'none';
+    const bCalcOpen = el('button', S.btnAlt, 'Открыть калькулятор');
+    bCalcOpen.title = CALC_URL;
+    bCalcOpen.onclick = () => { try { window.open(CALC_URL, '_blank'); } catch (e) { copy(CALC_URL, 'Ссылка на калькулятор в буфере ✓'); } };
+    calcBlock.appendChild(bCalcOpen);
+    calcBlock.appendChild(el('div', 'font-size:10px;color:#6B7280;margin:4px 0 2px;line-height:1.35;font-weight:600;',
+      'В Google-калькуляторе — лист куратора, предварительный и окончательный блоки. Кнопки ниже заполняют их сами.'));
 
     // Срок освоения курса в днях (из таблицы длительности). ЯРКИЙ блок — авто-подбор может быть неточным.
     const durWrap = el('div', 'margin:6px 0 2px;padding:8px 10px;background:#FFF7ED;border:1px solid #FED7AA;border-radius:10px;');
@@ -2913,23 +3128,48 @@
       w.appendChild(inp);
       return w;
     };
-    durRow.appendChild(mkDur('calcDays', 'Срок освоения, дней'));
+    durRow.appendChild(mkDur('calcHours', 'Академ. часы (C6)'));
+    durRow.appendChild(mkDur('calcDays', 'Срок освоения, дней (C7)'));
     durWrap.appendChild(durRow);
     const durNote = el('div', 'font-size:10px;color:#6B7280;margin-top:6px;line-height:1.4;font-weight:600;', '');
     durWrap.appendChild(durNote);
     calcBlock.appendChild(durWrap);
 
-    /* ---- расчёт: стоимость доступа = оплата ÷ срок освоения × дни доступа; возврат = оплата − стоимость доступа ---- */
+    /* ---- расчёт: стоимость доступа = оплата ÷ срок освоения × дни доступа;
+       комиссия = 3% предварительно или точная сумма вручную;
+       сумма расходов = стоимость доступа + комиссия; возврат = оплата − сумма расходов ---- */
     const fmtRub = n => (Math.round(n * 100) / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₽';
     const numIn = v => { const n = parseFloat(String(v || '').replace(/[\s ]/g, '').replace(',', '.')); return isFinite(n) ? n : NaN; };
     const rcWrap = el('div', 'margin-top:8px;');
     calcBlock.appendChild(rcWrap);
+    const commBox = el('div', 'margin-top:4px;');
+    commBox.appendChild(el('div', 'font-size:10.5px;font-weight:700;color:#374151;margin-bottom:3px;', 'Комиссия платежной системы, ₽'));
+    const commInp = el('input', S.input);
+    commInp.placeholder = 'предварительно 3% от оплаты';
+    commInp.value = T.calcComm || '';
+    commBox.appendChild(commInp);
+    commBox.appendChild(el('div', 'font-size:10px;color:#6B7280;line-height:1.4;font-weight:600;margin-top:3px;',
+      'Предварительно — 3% от оплаты. Для окончательного расчёта впиши точную сумму комиссии от фин. менеджера.'));
+    rcWrap.appendChild(commBox);
     const rcCard = el('div', 'margin-top:8px;padding:8px 10px;background:#fff;border:1px solid #E5E7EB;border-radius:10px;');
     rcCard.appendChild(el('div', 'font-size:11.5px;font-weight:800;color:' + ACC_DK + ';margin-bottom:4px;', 'Расчёт'));
     const rcBody = el('div', ''); rcCard.appendChild(rcBody);
     const rcPushBtn = el('button', S.big + 'margin-top:6px;', 'Подставить в «Сумму возврата»');
     rcCard.appendChild(rcPushBtn);
     rcWrap.appendChild(rcCard);
+
+    const sheetBox = el('div', 'margin-top:8px;padding:8px 10px;background:#fff;border:1px solid #E5E7EB;border-radius:10px;');
+    sheetBox.appendChild(el('div', 'font-size:11.5px;font-weight:800;color:' + ACC_DK + ';margin-bottom:4px;', 'Google-калькулятор'));
+    const sheetBtns = el('div', 'display:flex;gap:6px;');
+    const bPreSheet = el('button', S.btnAlt + 'flex:1 1 0;font-size:11.5px;padding:6px 5px;', 'Предв. → в таблицу');
+    bPreSheet.title = 'Записать в 1-й блок (комиссия 3% от оплаты)';
+    const bFinSheet = el('button', S.btnAlt + 'flex:1 1 0;font-size:11.5px;padding:6px 5px;', 'Оконч. → в таблицу');
+    bFinSheet.title = 'Записать во 2-й блок (текущая комиссия)';
+    sheetBtns.appendChild(bPreSheet); sheetBtns.appendChild(bFinSheet);
+    sheetBox.appendChild(sheetBtns);
+    const sheetMsg = el('div', 'font-size:10.5px;line-height:1.4;font-weight:600;margin-top:4px;display:none;', '');
+    sheetBox.appendChild(sheetMsg);
+    rcWrap.appendChild(sheetBox);
     const rcLines = (card, rows) => {
       card.innerHTML = '';
       rows.forEach(r => {
@@ -2949,36 +3189,84 @@
       const old = btn.textContent; btn.textContent = '✓ Подставлено в «Сумму возврата»';
       setTimeout(() => { btn.textContent = old; }, 2200);
     };
-    let lastTotal = NaN;
+    let lastFin = NaN, lastPre = NaN;
     calcRecalc = () => {
       const p = parseRu(T.accessDate), c = parseRu(T.claimDate);
       const used = (p && c) ? Math.round((c - p) / 86400000) : NaN;
       const D = numIn(T.calcDays), paid = numIn(T.amount);
+      const preComm = paid > 0 ? paid * PRELIM_COMM_PCT : NaN;
+      if (paid > 0 && !T.calcCommTouched) {
+        T.calcComm = String(Math.round(preComm * 100) / 100);
+        commInp.value = T.calcComm;
+      }
+      const comm = numIn(T.calcComm);
       const miss = [];
       if (!(paid > 0)) miss.push('сумма оплаты');
       if (!(D > 0)) miss.push('срок освоения курса, дней');
       if (!isFinite(used) || used < 0) miss.push('даты выдачи доступа и заявки');
+      if (!isFinite(comm) || comm < 0) miss.push('комиссия платежной системы');
       if (miss.length) {
         rcLines(rcBody, [{ warn: 'Не хватает: ' + miss.join(', ') + '.' }]);
-        lastTotal = NaN; calcParts = null; rcPushBtn.disabled = true;
+        lastFin = NaN; lastPre = NaN; calcParts = null;
+        rcPushBtn.disabled = true; bPreSheet.disabled = true; bFinSheet.disabled = true;
         return;
       }
       const usedCost = paid / D * used;
-      const refund = Math.max(0, paid - usedCost);
+      const preExpenses = usedCost + preComm, preRefund = paid - preExpenses;
+      const expenses = usedCost + comm, refundRaw = paid - expenses;
+      const refund = Math.max(0, refundRaw);
       const rows = [
         { l: 'Оплачено', v: fmtRub(paid) },
         { l: 'Срок освоения курса', v: D + ' дн.' },
         { l: 'Дни доступа (с ' + clean(T.accessDate) + ' по ' + clean(T.claimDate) + ')', v: used + ' дн.' },
-        { l: 'Стоимость фактически предоставленного доступа', v: fmtRub(usedCost) },
-        { l: 'Сумма к возврату', v: fmtRub(refund), total: true },
+        { l: 'Стоимость предоставленного доступа к курсу', v: fmtRub(usedCost) },
+        { l: 'Комиссия платежной системы', v: fmtRub(comm) },
+        { l: 'Сумма расходов', v: fmtRub(expenses) },
+        { l: 'Итого к возврату', v: fmtRub(refund), total: true },
       ];
-      if (usedCost > paid) rows.push({ warn: 'Доступ занимает больше срока освоения — стоимость доступа покрывает оплату, к возврату 0.' });
+      if (refundRaw < 0) rows.push({ warn: 'Сумма расходов больше оплаты — к возврату 0.' });
       rcLines(rcBody, rows);
-      lastTotal = refund;
-      calcParts = { paid: paid, usedCost: usedCost, refund: refund, used: used, D: D };
+      lastFin = refundRaw; lastPre = preRefund;
+      calcParts = {
+        paid: paid, usedCost: usedCost, comm: comm, expenses: expenses, refund: refund, refundRaw: refundRaw,
+        preComm: preComm, preExpenses: preExpenses, preRefund: preRefund, used: used, D: D
+      };
       rcPushBtn.disabled = false;
+      bPreSheet.disabled = false; bFinSheet.disabled = false;
     };
-    rcPushBtn.onclick = () => rcPush(rcPushBtn, lastTotal);
+    commInp.addEventListener('input', () => {
+      T.calcComm = commInp.value;
+      T.calcCommTouched = true;
+      saveCase();
+      calcRecalc();
+    });
+    function rcToSheet(btn, kind) {
+      const p = calcParts;
+      const total = p ? (kind === 'pre' ? p.preRefund : p.refundRaw) : NaN;
+      if (!p || !isFinite(total)) return;
+      const gid = CALC_SHEET_GIDS[T.curator];
+      const say = (t, bad) => { sheetMsg.style.display = 'block'; sheetMsg.style.color = bad ? '#B45309' : '#15803D'; sheetMsg.textContent = t; };
+      const base = [num(T.amount), clean(T.calcHours), clean(T.calcDays), clean(T.accessDate), clean(T.claimDate)];
+      const text = base.concat([kind === 'pre' ? '={PAID}*0,03' : String(Math.round(p.comm * 100) / 100)]).join('\n');
+      if (gid == null) {
+        copy(text.split('{PAID}').join(kind === 'pre' ? 'C5' : 'C21'), 'Для куратора «' + T.curator + '» нет листа в калькуляторе — значения в буфере.');
+        say('⚠️ Нет листа калькулятора для «' + T.curator + '» — значения в буфере (Ctrl+V в «Оплаченная сумма»).', true);
+        return;
+      }
+      btn.disabled = true; const old = btn.textContent; btn.textContent = 'Записываю…';
+      say('Открываю калькулятор в фоне, это 5–20 секунд…', false);
+      calcSheetSend({ gid: gid, kind: kind, text: text, expect: Math.round(total * 100) / 100 }).then(r => {
+        btn.disabled = false; btn.textContent = old;
+        if (r.ok) say('✓ Записано в лист «' + T.curator + '». Итого сошлось: ' + fmtRub(total), false);
+        else {
+          copy(text.split('{PAID}').join(kind === 'pre' ? 'C5' : 'C21'), 'Не вышло записать — значения в буфере.');
+          say('⚠️ ' + r.msg + ' Значения в буфере: вставь Ctrl+V в «Оплаченная сумма» вручную.', true);
+        }
+      });
+    }
+    bPreSheet.onclick = () => rcToSheet(bPreSheet, 'pre');
+    bFinSheet.onclick = () => rcToSheet(bFinSheet, 'fin');
+    rcPushBtn.onclick = () => rcPush(rcPushBtn, lastFin);
     calcRecalc();
 
     // Список курсов таблицы длительности → в комбо (один раз).
@@ -2990,7 +3278,7 @@
           const opts = [];
           rows.forEach(r => {
             if (seen[r.name]) return; seen[r.name] = 1;
-            opts.push({ label: r.name + '  —  ' + (r.days || '?') + ' дн.', value: r.name });
+            opts.push({ label: r.name + '  —  ' + (r.hours || '?') + ' ак.ч., ' + (r.days || '?') + ' дн.', value: r.name });
           });
           durCombo.setRows(opts);
           durCombo.input.placeholder = 'печатай название курса…';
@@ -2999,12 +3287,13 @@
         // явное совпадение из таблицы — ставим; иначе, если поле пустое, показываем курс из амо
         const want = selName || (durCombo.value.trim() ? '' : (clean(T.course) || ''));
         if (want) durCombo.value = want;
-      }).catch(() => { durCombo.input.placeholder = 'таблица недоступна — впиши срок вручную'; });
+      }).catch(() => { durCombo.input.placeholder = 'таблица недоступна — впиши ак.ч. и срок вручную'; });
     };
     const applyDurByName = (name) => {
       const r = (_durRows || []).find(x => x.name === name);
       if (!r) return false;
-      T.calcDays = r.days; T.calcDurTouched = true;
+      T.calcHours = r.hours; T.calcDays = r.days; T.calcDurTouched = true;
+      if (inputs.calcHours) { inputs.calcHours.value = r.hours; inputs.calcHours.style.background = '#FFFBF7'; }
       if (inputs.calcDays) { inputs.calcDays.value = r.days; inputs.calcDays.style.background = '#FFFBF7'; }
       durNote.style.color = '#15803D';
       durNote.textContent = '';
@@ -3026,9 +3315,11 @@
       durNote.style.color = '#92400E';
       durNote.textContent = 'Смотрю таблицу длительности курсов…';
       fetchCourseDuration(c).then(r => {
-        if (r && r.days) {
+        if (r && (r.hours || r.days)) {
           if (!T.calcDurTouched) {
+            T.calcHours = r.hours;
             T.calcDays = r.days;
+            if (inputs.calcHours) { inputs.calcHours.value = r.hours; inputs.calcHours.style.background = '#FFFBF7'; }
             if (inputs.calcDays) { inputs.calcDays.value = r.days; inputs.calcDays.style.background = '#FFFBF7'; }
             saveCase();
           }
@@ -3039,12 +3330,12 @@
         } else {
           fillDurSelect('');
           durNote.style.color = '#B45309';
-          durNote.textContent = '⚠️ Не нашёл курс «' + c + '» в таблице длительности — выбери в списке выше или впиши срок вручную.';
+          durNote.textContent = '⚠️ Не нашёл курс «' + c + '» в таблице длительности — выбери в списке выше или впиши ак.ч. и срок вручную.';
         }
         updateScenario();
       }).catch(e => {
         durNote.style.color = '#B45309';
-        durNote.textContent = '⚠️ Таблица длительности недоступна (' + ((e && e.message) || '?') + ') — впиши срок вручную.';
+        durNote.textContent = '⚠️ Таблица длительности недоступна (' + ((e && e.message) || '?') + ') — впиши ак.ч. и срок вручную.';
       }).then(() => { calcDurLoading = false; });
     };
 
@@ -3418,7 +3709,9 @@
         'ОПЛ': cv('paid', 'сумма оплаты'),
         'ДОСТУП': clean(T.accessDate) || mark('дата доступа'),
         'ЗАЯВКА': clean(T.claimDate) || mark('дата обращения'),
-        'ФАКТ': cv('usedCost', 'стоимость фактически предоставленного доступа'),
+        'ФАКТ': cv('expenses', 'стоимость фактически предоставленного доступа (фактически понесённые расходы)'),
+        'ДОСТУПСТОИМ': cv('usedCost', 'стоимость предоставленного доступа к курсу'),
+        'КОМИССИЯ': cv('comm', 'комиссия платежной системы'),
         'ВОЗВР': cp && isFinite(cp.refund) ? rub(cp.refund) : mark('сумма к возврату'),
         'КУРС': clean(T.course) || mark('название курса'),
         'СРОКДН': clean(T.calcDays) || mark('дней'),
@@ -3448,7 +3741,7 @@
     const tplFill = (x) => {
       if (supportEnded()) x = x.replace(/ ?\nТакже у вас действует кураторская поддержка[^\n]*\{ДАТА\}\./, '');
       const v = tplVals();
-      return x.replace(/\{(ИМЯ|ДАТА|СУММА|ДНЕЙДОСТУП|ДНЕЙ|ПРОЦ|ОПЛ|ДОСТУП|ЗАЯВКА|ФАКТ|ВОЗВР|КУРС|СРОКДН|БЮДЖЕТ)\}/g, (m, k) => v[k]);
+      return x.replace(/\{(ИМЯ|ДАТА|СУММА|ДНЕЙДОСТУП|ДНЕЙ|ПРОЦ|ОПЛ|ДОСТУП|ЗАЯВКА|ФАКТ|ДОСТУПСТОИМ|КОМИССИЯ|ВОЗВР|КУРС|СРОКДН|БЮДЖЕТ)\}/g, (m, k) => v[k]);
     };
     const tplFit = (a) => { if (!a.offsetParent) return; a.style.height = 'auto'; a.style.height = (a.scrollHeight + 4) + 'px'; };
     const tplRender = () => {
@@ -4667,8 +4960,10 @@
     try { fn(); } catch (e) {}
   }
 
-  if (location.hostname.endsWith('omnidesk.ru')) {
-    console.log(TAG, 'запущен, версия 1.58.0');
+  if (location.hostname === 'docs.google.com') {
+    if (location.pathname.indexOf(CALC_ID) >= 0) calcWorker();   // вкладка калькулятора, открытая мастером
+  } else if (location.hostname.endsWith('omnidesk.ru')) {
+    console.log(TAG, 'запущен, версия 1.58.1');
     keepSynced(function () {
       removeLauncher();
       ensureMenuItem();
