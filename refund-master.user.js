@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Refund Master (Возврат-мастер)
 // @namespace    eduson-refund-master
-// @version      1.58.1
+// @version      1.58.2
 // @description  Помощник по возвратам: собирает данные из amoCRM (ФИО клиента — из карточки OmniDesk, при неполном имени добирает из админки Эдюсон); широкая панель в две колонки (анкета + данные амо + строка таблицы слева; после переговоров + ТГ + Weeek справа); строка таблицы одной вставкой A→X; сообщения ТГ/РГ/Weeek по сценарию кейса.
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -1372,6 +1372,63 @@
     return fetchDurationRows().then(rows => pickDuration(courseName, rows));
   }
 
+  // Ставки приёма платежей (таблица «Ставки эквайеров»: https://docs.google.com/spreadsheets/d/1NrZbQ1FIqmpsvWNRWSza6o-k2hRo5siK).
+  // Если ставки в таблице поменяются — обновить здесь (или поправить ставку руками в поле «Ставка»).
+  const PAY_RATES = (function () {
+    const L = [];
+    // проценты — только до сотой (2,806 → 2,81)
+    const add = (g, name, rate, extra) => L.push(Object.assign({ g: g, name: name, rate: Math.round(rate * 10000) / 10000 }, extra || {}));
+    [['Юкасса', [['СБП', 0.004], ['SberPay', 0.0183], ['Банковские карты', 0.0183], ['Кредит Сбер (через Юкассу)', 0.061]]],
+     ['CloudPayments', [['T-Pay', 0.03], ['МИР Pay', 0.0366], ['Банковские карты', 0.0366], ['Рассрочка (без процентов)', 0], ['Рассрочка', 0.15006]]],
+     ['Т-Банк', [['T-Pay', 0.011], ['AlfaPay и SberPay', 0.01342], ['Банковские карты', 0.01342], ['UnionPay', 0.038918], ['Банковские карты (зарубежные)', 0.038918], ['СБП', 0.004]]],
+     ['ГПБ', [['Банковские карты', 0.01159], ['СБП', 0.0085], ['SberPay', 0.01159], ['T-Pay', 0.0095]]],
+     ['Точка', [['Банковские карты', 0.01037], ['СБП', 0.0035]]],
+     ['TipTop', [['Банковские карты', 0.035], ['GooglePay', 0.035], ['Apple Pay', 0.035], ['MasterPass', 0.035]]],
+     ['Яндекс Сплит', [['Полная или частичная оплата', 0.02196]]],
+     ['Сбер Кредит', [['Рассрочка Сбер / Сбер рассрочка (любой срок)', 0.02806]]],
+     ['Т-Банк Долями', [['Рассрочка 6 недель', 0.08418], ['Рассрочка 3, 6, 10 мес', 0.069]]],
+     ['Ванта', [['Рассрочка Ванта (комиссия — скидкой)', 0]]],
+     ['Фреш Кредит', [['Фреш-кредит (комиссия — скидкой)', 0]]],
+     ['Т-Банк Кредит', [['Рассрочка Т-банк / кредит (комиссия — скидкой)', 0]]],
+     ['Всегда ДА', [['Рассрочка / кредит (комиссия — скидкой)', 0]]],
+    ].forEach(p => p[1].forEach(m => add(p[0], m[0], m[1])));
+    // Ресурс Развития: сначала комиссия БАНКА со всей суммы, потом комиссия БРОКЕРА с суммы, поступившей из банка
+    // (10% если поступило до 50 000 ₽, 8% если от 50 000 ₽).
+    const RR = [
+      ['Альфа банк', 'Беларусь', 'Р:12=.105,18=.16,24=.22;К:6=.0483,12=.0873,24=.1548,36=.2176,48=.2741'],
+      ['Поритет банк', 'Беларусь', 'Р:6=.075,9=.105,12=.12;К:12=.1004,18=.1421,24=.1813,36=.2525'],
+      ['РРБ Банк', 'Беларусь', 'Р:6=.0677,9=.0919,12=.105;К:24=.1813,36=.2525'],
+      ['СберБанк', 'Беларусь', 'К:6=.0497,9=.07,12=.0897,18=.1274,24=.1631,36=.2285,48=.2871,60=.3396'],
+      ['Добрабыт', 'Беларусь', 'Р:12=.09,18=.12;К:6=.0558,12=.1004,18=.1421,24=.1813,36=.2525'],
+      ['Банк БТА', 'Беларусь', 'К:12=.1004,18=.1421,24=.1813,36=.2525,48=.3153,60=.3709'],
+      ['Решение', 'Беларусь', 'К:6=.0878,9=.107,12=.1262,24=.1966,36=.2592,48=.3158'],
+      ['Статус', 'Беларусь', 'К:6=.047,12=.0863,18=.1241,24=.163,36=.2525'],
+      ['МТБанк', 'Беларусь', 'Р:6=.048,9=.0677,12=.0868,18=.1234,24=.158,36=.2119,48=.2792,60=.3307'],
+      ['БАПБ', 'Беларусь', 'К:6=.0451,12=.0815,18=.1162,24=.149,36=.2099'],
+      ['Halyk', 'Казахстан', 'К:3=.1,6=.1,12=.1,24=.1,36=.1,48=.1,60=.1;Р:3=.1,6=.1,12=.13,24=.19'],
+      ['Jusan', 'Казахстан', 'К:3=.11,6=.11,12=.11,24=.11,36=.11,48=.11,60=.11;Р:3=.15,6=.16,12=.17,24=.19'],
+      ['Home', 'Казахстан', 'Р:3=.05,6=.08,12=.14,14=.14,18=.15,24=.15'],
+      ['Евразийский', 'Казахстан', 'К:3=.06,6=.075,9=.1,12=.14'],
+      ['Anobank', 'Узбекистан', 'Р:3=.075,6=.12,9=.17,12=.22,24=.27'],
+      ['MBANK', 'Кыргызстан', 'Р:3=.05,6=.085,9=.115,12=.145,18=.21,24=.27'],
+      ['BakaiBank', 'Кыргызстан', 'Р:3=.04,6=.07,9=.09,12=.13,18=.17,24=.22'],
+      ['Оптима банк', 'Кыргызстан', 'Р:3=.045,6=.07,9=.1,12=.13'],
+    ];
+    RR.forEach(b => b[2].split(';').forEach(grp => {
+      const kind = grp.charAt(0) === 'К' ? 'Кредит' : 'Рассрочка';
+      grp.slice(2).split(',').forEach(t => {
+        const kv = t.split('=');
+        add('Ресурс Развития', b[0] + ' (' + b[1] + ') · ' + kind + ' ' + kv[0] + ' мес', parseFloat(kv[1]), { rr: true });
+      });
+    }));
+    L.forEach(x => {
+      const pct = (x.rate * 100).toFixed(2).replace('.', ',');
+      x.label = x.g + ' · ' + x.name + ' — ' + pct + '%' + (x.rr ? ' банк + брокер' : '');
+    });
+    return L;
+  })();
+  const rrBrokerPct = received => (received < 50000 ? 0.10 : 0.08);
+
   // Таблица «Заявления на возврат» (тип оплаты → нужно ли заявление). Публичная, gviz-CSV.
   // Столбцы: A Тип оплаты | B Рассрочка/Полная | C Нужно заявление? | D Комментарий | E Файл с заявлением.
   const PAYTYPE_SHEET_ID = '1_teJgVR7pcCIqgFKLvdXxLDvur7r74c_MlK4daY_-Ng';
@@ -2180,7 +2237,7 @@
       rgTag: pick('rgTag', ''),
       deals: [], dealId: pick('dealId', ''),
       calcHours: pick('calcHours', ''), calcDays: pick('calcDays', ''),
-      calcComm: pick('calcComm', ''), calcCommTouched: !!cs.calcCommTouched,
+      calcPay: pick('calcPay', ''), calcPayTouched: !!cs.calcPayTouched, calcPaid: pick('calcPaid', ''), calcRate: pick('calcRate', ''),   // окончательный расчёт
       payTypeSel: pick('payTypeSel', ''),
       wkPrio: pick('wkPrio', ''), wkTag: pick('wkTag', ''),   // приоритет и тег карточки Weeek — выбирает куратор ('' = по умолчанию)
       scenOverride: '',   // сценарий при каждом открытии — «авто»; ручной выбор не запоминаем
@@ -2196,7 +2253,7 @@
       clearTimeout(saveT);
       saveT = setTimeout(() => {
         const keep = {};
-        ['curator', 'status', 'claimDate', 'progress', 'reason', 'clientComment', 'result', 'agreedSum', 'rowNumber', 'sentRow', 'approveLink', 'asanaUrl', 'asanaGid', 'asanaDate', 'rgTag', 'dealId', 'calcHours', 'calcDays', 'calcComm', 'calcCommTouched', 'payTypeSel', 'wkPrio', 'wkTag']
+        ['curator', 'status', 'claimDate', 'progress', 'reason', 'clientComment', 'result', 'agreedSum', 'rowNumber', 'sentRow', 'approveLink', 'asanaUrl', 'asanaGid', 'asanaDate', 'rgTag', 'dealId', 'calcHours', 'calcDays', 'calcPay', 'calcPayTouched', 'calcPaid', 'calcRate', 'payTypeSel', 'wkPrio', 'wkTag']
           .forEach(k => { keep[k] = T[k]; });
         try { GM_setValue(CASE_KEY, JSON.stringify(keep)); } catch (e) { /* ignore */ }
       }, 300);
@@ -2562,7 +2619,7 @@
 
     /* ---- сценарий: текст + видимость блоков ---- */
     let tableBlock = null, calcBlock = null, rgBlock = null, tgBlock = null, tgHdr = null, rowLinkBtn = null, negBox = null, payTypeBlock = null;
-    let sumWrap = null, errBox = null, tgRefreshHook = null, calcRecalc = null, calcParts = null;
+  let sumWrap = null, errBox = null, tgRefreshHook = null, calcRecalc = null, calcParts = { pre: null, fin: null };
     const dateWarn = el('div', S.warn);
     const show = (elm, v) => { if (elm) elm.style.display = v ? 'block' : 'none'; };
     // При результате «Возврат» сумма обязательна: конкретное число больше нуля.
@@ -3136,40 +3193,14 @@
     calcBlock.appendChild(durWrap);
 
     /* ---- расчёт: стоимость доступа = оплата ÷ срок освоения × дни доступа;
-       комиссия = 3% предварительно или точная сумма вручную;
+       комиссия — 3% предварительно или по способу оплаты и ставке в окончательном расчёте;
        сумма расходов = стоимость доступа + комиссия; возврат = оплата − сумма расходов ---- */
     const fmtRub = n => (Math.round(n * 100) / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₽';
+    const fmtPct = r => (r * 100).toFixed(2).replace('.', ',') + '%';
     const numIn = v => { const n = parseFloat(String(v || '').replace(/[\s ]/g, '').replace(',', '.')); return isFinite(n) ? n : NaN; };
     const rcWrap = el('div', 'margin-top:8px;');
     calcBlock.appendChild(rcWrap);
-    const commBox = el('div', 'margin-top:4px;');
-    commBox.appendChild(el('div', 'font-size:10.5px;font-weight:700;color:#374151;margin-bottom:3px;', 'Комиссия платежной системы, ₽'));
-    const commInp = el('input', S.input);
-    commInp.placeholder = 'предварительно 3% от оплаты';
-    commInp.value = T.calcComm || '';
-    commBox.appendChild(commInp);
-    commBox.appendChild(el('div', 'font-size:10px;color:#6B7280;line-height:1.4;font-weight:600;margin-top:3px;',
-      'Предварительно — 3% от оплаты. Для окончательного расчёта впиши точную сумму комиссии от фин. менеджера.'));
-    rcWrap.appendChild(commBox);
-    const rcCard = el('div', 'margin-top:8px;padding:8px 10px;background:#fff;border:1px solid #E5E7EB;border-radius:10px;');
-    rcCard.appendChild(el('div', 'font-size:11.5px;font-weight:800;color:' + ACC_DK + ';margin-bottom:4px;', 'Расчёт'));
-    const rcBody = el('div', ''); rcCard.appendChild(rcBody);
-    const rcPushBtn = el('button', S.big + 'margin-top:6px;', 'Подставить в «Сумму возврата»');
-    rcCard.appendChild(rcPushBtn);
-    rcWrap.appendChild(rcCard);
-
-    const sheetBox = el('div', 'margin-top:8px;padding:8px 10px;background:#fff;border:1px solid #E5E7EB;border-radius:10px;');
-    sheetBox.appendChild(el('div', 'font-size:11.5px;font-weight:800;color:' + ACC_DK + ';margin-bottom:4px;', 'Google-калькулятор'));
-    const sheetBtns = el('div', 'display:flex;gap:6px;');
-    const bPreSheet = el('button', S.btnAlt + 'flex:1 1 0;font-size:11.5px;padding:6px 5px;', 'Предв. → в таблицу');
-    bPreSheet.title = 'Записать в 1-й блок (комиссия 3% от оплаты)';
-    const bFinSheet = el('button', S.btnAlt + 'flex:1 1 0;font-size:11.5px;padding:6px 5px;', 'Оконч. → в таблицу');
-    bFinSheet.title = 'Записать во 2-й блок (текущая комиссия)';
-    sheetBtns.appendChild(bPreSheet); sheetBtns.appendChild(bFinSheet);
-    sheetBox.appendChild(sheetBtns);
-    const sheetMsg = el('div', 'font-size:10.5px;line-height:1.4;font-weight:600;margin-top:4px;display:none;', '');
-    sheetBox.appendChild(sheetMsg);
-    rcWrap.appendChild(sheetBox);
+    const rcLab = t => el('div', 'font-size:10px;color:#374151;font-weight:700;margin:6px 0 3px;', t);
     const rcLines = (card, rows) => {
       card.innerHTML = '';
       rows.forEach(r => {
@@ -3189,84 +3220,161 @@
       const old = btn.textContent; btn.textContent = '✓ Подставлено в «Сумму возврата»';
       setTimeout(() => { btn.textContent = old; }, 2200);
     };
-    let lastFin = NaN, lastPre = NaN;
+
+    // предварительный: оплата из амо, комиссия 3% от оплаты
+    const preCard = el('div', 'margin-top:8px;padding:8px 10px;background:#fff;border:1px solid #E5E7EB;border-radius:10px;');
+    preCard.appendChild(el('div', 'font-size:11.5px;font-weight:800;color:' + ACC_DK + ';margin-bottom:4px;', 'Предварительный расчёт'));
+    const preBody = el('div', ''); preCard.appendChild(preBody);
+    const prePush = el('button', S.big + 'margin-top:6px;', 'Подставить в таблицу калькулятора');
+    const preMsg = el('div', 'font-size:10.5px;line-height:1.4;font-weight:600;margin-top:4px;display:none;', '');
+    preCard.appendChild(prePush); preCard.appendChild(preMsg);
+    rcWrap.appendChild(preCard);
+
+    // окончательный: комиссия по способу оплаты и ставке
+    const finCard = el('div', 'margin-top:8px;padding:8px 10px;background:#fff;border:1px solid #E5E7EB;border-radius:10px;');
+    finCard.appendChild(el('div', 'font-size:11.5px;font-weight:800;color:' + ACC_DK + ';margin-bottom:2px;', 'Окончательный расчёт'));
+    finCard.appendChild(el('div', 'font-size:10px;color:#6B7280;line-height:1.4;font-weight:600;', 'Сначала уточни у РГ точный способ оплаты и точную сумму до копеек — в амо МОПы часто ошибаются.'));
+    finCard.appendChild(rcLab('Способ оплаты'));
+    const payCombo = combo(PAY_RATES.map(x => ({ label: x.label, value: x.label })), 'печатай: Юкасса, Сплит, Halyk…', T.calcPay || '');
+    finCard.appendChild(payCombo.el);
+    const fRow = el('div', 'display:flex;gap:8px;');
+    const fW1 = el('div', 'flex:1 1 0;min-width:0;'), fW2 = el('div', 'flex:1 1 0;min-width:0;');
+    fW1.appendChild(rcLab('Точная сумма оплаты, ₽'));
+    const paidInp = el('input', S.input); paidInp.placeholder = 'от РГ'; paidInp.value = T.calcPaid || '';
+    fW1.appendChild(paidInp);
+    fW2.appendChild(rcLab('Ставка, %'));
+    const rateInp = el('input', S.input); rateInp.placeholder = '—'; rateInp.value = T.calcRate || '';
+    fW2.appendChild(rateInp);
+    fRow.appendChild(fW1); fRow.appendChild(fW2);
+    finCard.appendChild(fRow);
+    const finBody = el('div', 'margin-top:6px;'); finCard.appendChild(finBody);
+    const finPush = el('button', S.big + 'margin-top:6px;', 'Подставить в таблицу калькулятора');
+    const finPushSum = el('button', S.big + 'margin-top:6px;', 'Подставить в «Сумму возврата»');
+    const finMsg = el('div', 'font-size:10.5px;line-height:1.4;font-weight:600;margin-top:4px;display:none;', '');
+    finCard.appendChild(finPush); finCard.appendChild(finPushSum); finCard.appendChild(finMsg);
+    rcWrap.appendChild(finCard);
+
+    // оба расчёта сворачиваются по клику на заголовок
+    [preCard, finCard].forEach(card => {
+      const hdr = card.firstChild, base = hdr.textContent;
+      const content = el('div', '');
+      while (hdr.nextSibling) content.appendChild(hdr.nextSibling);
+      card.appendChild(content);
+      hdr.style.cursor = 'pointer'; hdr.style.userSelect = 'none';
+      const paint = open => { content.style.display = open ? 'block' : 'none'; hdr.textContent = base + (open ? ' ▴' : ' ▾'); hdr.style.marginBottom = open ? '4px' : '0'; };
+      let open = true; paint(true);
+      hdr.onclick = () => { open = !open; paint(open); };
+    });
+
+    const payItem = () => PAY_RATES.find(x => x.label === (T.calcPay || '').trim()) || null;
+    const setPay = (it) => {
+      T.calcPay = it.label; payCombo.value = it.label;
+      T.calcRate = (it.rate * 100).toFixed(2).replace('.', ',');
+      rateInp.value = T.calcRate;
+    };
+    payCombo.onPick(() => {
+      T.calcPay = payCombo.value.trim(); T.calcPayTouched = true;
+      const it = payItem();
+      if (it) { T.calcRate = (it.rate * 100).toFixed(2).replace('.', ','); rateInp.value = T.calcRate; }
+      saveCase(); calcRecalc();
+    });
+    // способ оплаты из амо («Форма оплаты») → сразу выбираем подходящий пункт
+    const PAYFORM_TO_GROUP = { 'Сбер рассрочка': 'Сбер Кредит', 'Рассрочка Т-банк': 'Т-Банк Кредит', 'Рассрочка Ванта': 'Ванта',
+      'Фреш-кредит': 'Фреш Кредит', 'Яндекс Сплит': 'Яндекс Сплит' };
+    paidInp.addEventListener('input', () => { T.calcPaid = paidInp.value; saveCase(); calcRecalc(); });
+    rateInp.addEventListener('input', () => { T.calcRate = rateInp.value; saveCase(); calcRecalc(); });
+
+    let lastPre = NaN, lastFin = NaN, lastPreCol = null, lastFinCol = null;
     calcRecalc = () => {
       const p = parseRu(T.accessDate), c = parseRu(T.claimDate);
       const used = (p && c) ? Math.round((c - p) / 86400000) : NaN;
-      const D = numIn(T.calcDays), paid = numIn(T.amount);
-      const preComm = paid > 0 ? paid * PRELIM_COMM_PCT : NaN;
-      if (paid > 0 && !T.calcCommTouched) {
-        T.calcComm = String(Math.round(preComm * 100) / 100);
-        commInp.value = T.calcComm;
+      const D = numIn(T.calcDays), S0 = numIn(T.amount);
+
+      if (!T.calcPay && !T.calcPayTouched && PAYFORM_TO_GROUP[T.payType]) {
+        const it = PAY_RATES.find(x => x.g === PAYFORM_TO_GROUP[T.payType]);
+        if (it) { setPay(it); saveCase(); }
       }
-      const comm = numIn(T.calcComm);
-      const miss = [];
-      if (!(paid > 0)) miss.push('сумма оплаты');
-      if (!(D > 0)) miss.push('срок освоения курса, дней');
-      if (!isFinite(used) || used < 0) miss.push('даты выдачи доступа и заявки');
-      if (!isFinite(comm) || comm < 0) miss.push('комиссия платежной системы');
-      if (miss.length) {
-        rcLines(rcBody, [{ warn: 'Не хватает: ' + miss.join(', ') + '.' }]);
-        lastFin = NaN; lastPre = NaN; calcParts = null;
-        rcPushBtn.disabled = true; bPreSheet.disabled = true; bFinSheet.disabled = true;
-        return;
-      }
-      const usedCost = paid / D * used;
-      const preExpenses = usedCost + preComm, preRefund = paid - preExpenses;
-      const expenses = usedCost + comm, refundRaw = paid - expenses;
-      const refund = Math.max(0, refundRaw);
-      const rows = [
-        { l: 'Оплачено', v: fmtRub(paid) },
-        { l: 'Срок освоения курса', v: D + ' дн.' },
-        { l: 'Дни доступа (с ' + clean(T.accessDate) + ' по ' + clean(T.claimDate) + ')', v: used + ' дн.' },
-        { l: 'Стоимость предоставленного доступа к курсу', v: fmtRub(usedCost) },
-        { l: 'Комиссия платежной системы', v: fmtRub(comm) },
-        { l: 'Сумма расходов', v: fmtRub(expenses) },
-        { l: 'Итого к возврату', v: fmtRub(refund), total: true },
-      ];
-      if (refundRaw < 0) rows.push({ warn: 'Сумма расходов больше оплаты — к возврату 0.' });
-      rcLines(rcBody, rows);
-      lastFin = refundRaw; lastPre = preRefund;
-      calcParts = {
-        paid: paid, usedCost: usedCost, comm: comm, expenses: expenses, refund: refund, refundRaw: refundRaw,
-        preComm: preComm, preExpenses: preExpenses, preRefund: preRefund, used: used, D: D
+
+      const need = (paid) => {
+        const miss = [];
+        if (!(paid > 0)) miss.push('сумма оплаты');
+        if (!(D > 0)) miss.push('срок курса, дней');
+        if (!isFinite(used)) miss.push('даты доступа и заявки');
+        return miss;
       };
-      rcPushBtn.disabled = false;
-      bPreSheet.disabled = false; bFinSheet.disabled = false;
+      const rowsFor = (paid, commRows, comm) => {
+        const usedCost = paid / D * used, expenses = usedCost + comm;
+        const total = paid - expenses;
+        const rows = [
+          { l: 'Оплачено', v: fmtRub(paid) },
+          { l: 'Стоимость предоставленного доступа к курсу', v: fmtRub(usedCost) },
+        ].concat(commRows, [
+          { l: 'Сумма расходов', v: fmtRub(expenses) },
+          { l: 'Итого к возврату', v: fmtRub(Math.max(0, total)), total: true },
+        ]);
+        if (total < 0) rows.push({ warn: 'Получается меньше нуля — по формуле возвращать нечего. Проверь даты и срок курса.' });
+        return { rows: rows, total: total, parts: { paid: paid, usedCost: usedCost, comm: comm, expenses: expenses, refund: Math.max(0, total), refundRaw: total, total: total, used: used, D: D } };
+      };
+      const cn = v => (Math.round(v * 100) / 100).toString().replace('.', ',');
+      const colOf = (paid, comm) => [cn(paid), clean(T.calcHours), clean(T.calcDays), clean(T.accessDate), clean(T.claimDate), comm];
+
+      // предварительный
+      const miss1 = need(S0);
+      if (miss1.length) { rcLines(preBody, [{ warn: 'Не хватает: ' + miss1.join(', ') + '.' }]); lastPre = NaN; calcParts.pre = null; }
+      else {
+        const preComm = S0 * PRELIM_COMM_PCT;
+        const r = rowsFor(S0, [{ l: 'Комиссия платежной системы (3%)', v: fmtRub(preComm) }], preComm);
+        rcLines(preBody, r.rows); calcParts.pre = r.parts; lastPre = r.total; lastPreCol = colOf(S0, '={PAID}*0,03');
+      }
+      prePush.disabled = !isFinite(lastPre);
+
+      // окончательный
+      const paid = numIn(T.calcPaid);
+      const rate = Math.round(numIn(T.calcRate) * 100) / 10000;   // ставка — только до сотой доли процента
+      const miss2 = need(paid);
+      if (!isFinite(rate)) miss2.push('способ оплаты / ставка');
+      if (miss2.length) { rcLines(finBody, [{ warn: 'Не хватает: ' + miss2.join(', ') + '.' }]); lastFin = NaN; calcParts.fin = null; }
+      else {
+        const it = payItem();
+        let comm, commRows;
+        if (it && it.rr) {
+          const bank = paid * rate, recv = paid - bank, bp = rrBrokerPct(recv), brk = recv * bp;
+          comm = bank + brk;
+          commRows = [
+            { l: 'Комиссия платежной системы: банк ' + fmtPct(rate) + ' с ' + fmtRub(paid), v: fmtRub(bank) },
+            { l: 'Комиссия платежной системы: брокер ' + fmtPct(bp) + ' с ' + fmtRub(recv), v: fmtRub(brk) },
+          ];
+        } else {
+          comm = paid * rate;
+          commRows = [{ l: 'Комиссия платежной системы (' + fmtPct(rate) + ' с ' + fmtRub(paid) + ')', v: fmtRub(comm) }];
+        }
+        const r = rowsFor(paid, commRows, comm); rcLines(finBody, r.rows); calcParts.fin = r.parts; lastFin = r.total; lastFinCol = colOf(paid, cn(comm));
+      }
+      finPush.disabled = !isFinite(lastFin);
+      finPushSum.disabled = !isFinite(lastFin);
     };
-    commInp.addEventListener('input', () => {
-      T.calcComm = commInp.value;
-      T.calcCommTouched = true;
-      saveCase();
-      calcRecalc();
-    });
-    function rcToSheet(btn, kind) {
-      const p = calcParts;
-      const total = p ? (kind === 'pre' ? p.preRefund : p.refundRaw) : NaN;
-      if (!p || !isFinite(total)) return;
+    prePush.onclick = () => rcToSheet(prePush, preMsg, 'pre');
+    finPush.onclick = () => rcToSheet(finPush, finMsg, 'fin');
+    finPushSum.onclick = () => rcPush(finPushSum, lastFin);
+
+    function rcToSheet(btn, msgEl, kind) {
+      const col = kind === 'pre' ? lastPreCol : lastFinCol, total = kind === 'pre' ? lastPre : lastFin;
+      if (!col || !isFinite(total)) return;
       const gid = CALC_SHEET_GIDS[T.curator];
-      const say = (t, bad) => { sheetMsg.style.display = 'block'; sheetMsg.style.color = bad ? '#B45309' : '#15803D'; sheetMsg.textContent = t; };
-      const base = [num(T.amount), clean(T.calcHours), clean(T.calcDays), clean(T.accessDate), clean(T.claimDate)];
-      const text = base.concat([kind === 'pre' ? '={PAID}*0,03' : String(Math.round(p.comm * 100) / 100)]).join('\n');
+      const say = (t, bad) => { msgEl.style.display = 'block'; msgEl.style.color = bad ? '#B45309' : '#15803D'; msgEl.textContent = t; };
       if (gid == null) {
-        copy(text.split('{PAID}').join(kind === 'pre' ? 'C5' : 'C21'), 'Для куратора «' + T.curator + '» нет листа в калькуляторе — значения в буфере.');
+        copy(col.join('\n').split('{PAID}').join('C5'), 'Для куратора «' + T.curator + '» нет листа в калькуляторе — значения в буфере.');
         say('⚠️ Нет листа калькулятора для «' + T.curator + '» — значения в буфере (Ctrl+V в «Оплаченная сумма»).', true);
         return;
       }
       btn.disabled = true; const old = btn.textContent; btn.textContent = 'Записываю…';
       say('Открываю калькулятор в фоне, это 5–20 секунд…', false);
-      calcSheetSend({ gid: gid, kind: kind, text: text, expect: Math.round(total * 100) / 100 }).then(r => {
+      calcSheetSend({ gid: gid, kind: kind, text: col.join('\n'), expect: Math.round(total * 100) / 100 }).then(r => {
         btn.disabled = false; btn.textContent = old;
         if (r.ok) say('✓ Записано в лист «' + T.curator + '». Итого сошлось: ' + fmtRub(total), false);
-        else {
-          copy(text.split('{PAID}').join(kind === 'pre' ? 'C5' : 'C21'), 'Не вышло записать — значения в буфере.');
-          say('⚠️ ' + r.msg + ' Значения в буфере: вставь Ctrl+V в «Оплаченная сумма» вручную.', true);
-        }
+        else { copy(col.join('\n').split('{PAID}').join(kind === 'pre' ? 'C5' : 'C21'), 'Не вышло записать — значения в буфере.'); say('⚠️ ' + r.msg + ' Значения в буфере: вставь Ctrl+V в «Оплаченная сумма» вручную.', true); }
       });
     }
-    bPreSheet.onclick = () => rcToSheet(bPreSheet, 'pre');
-    bFinSheet.onclick = () => rcToSheet(bFinSheet, 'fin');
-    rcPushBtn.onclick = () => rcPush(rcPushBtn, lastFin);
     calcRecalc();
 
     // Список курсов таблицы длительности → в комбо (один раз).
@@ -3702,7 +3810,7 @@
       const p = parseRu(T.accessDate), c = parseRu(T.claimDate);
       const days = (p && c && c >= p) ? Math.round((c - p) / 86400000) : null;
       const sup = (String(omniCardField(7301) || '').match(/\d{2}\.\d{2}\.\d{4}/) || [''])[0];
-      const cp = calcParts;
+      const cp = calcParts.fin || calcParts.pre;
       const rub = n => (Math.round(n * 100) / 100).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       const cv = (k, what) => cp && isFinite(cp[k]) ? rub(cp[k]) : mark(what);
       return {
@@ -4963,7 +5071,7 @@
   if (location.hostname === 'docs.google.com') {
     if (location.pathname.indexOf(CALC_ID) >= 0) calcWorker();   // вкладка калькулятора, открытая мастером
   } else if (location.hostname.endsWith('omnidesk.ru')) {
-    console.log(TAG, 'запущен, версия 1.58.1');
+    console.log(TAG, 'запущен, версия 1.58.2');
     keepSynced(function () {
       removeLauncher();
       ensureMenuItem();
