@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Helper — помощник куратора
 // @namespace    eduson-helper
-// @version      1.62.5
+// @version      1.62.6
 // @description  Помощник куратора в OmniDesk: магнит заполняет карточку клиента из amoCRM (ФИО, email, телефон, курс, поддержка, админка), кнопка-ключ — логин-линки, кнопка-чат — готовые пинги в Телеграм и поиск по справочнику тегов Эдюсон
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -140,7 +140,7 @@
 
   /* ================================================ */
 
-  const VER = '1.62.5';
+  const VER = '1.62.6';
   const STORE_KEY = 'lastClient';
   const DEBUG_KEY = 'lastDebug';
   const IS_AMO  = location.hostname.endsWith('amocrm.ru');
@@ -3924,7 +3924,7 @@
      не конфликтует (все имена локальные). Кнопка-чат 💬 сама встаёт в общий ряд #eduson-hdr-btns. */
   (function () {
     'use strict';
-  const VER = '1.62.5'; // синхр. с Хэлпером
+  const VER = '1.62.6'; // синхр. с Хэлпером
   const ON_OMNI = /(^|\.)omnidesk\.ru$/.test(location.hostname);
   const TAG = '[curator-tools]';
   const ACC = '#0284C7';
@@ -7607,9 +7607,13 @@
   }
 
   /* ==================== ВКЛАДКА «ДОКУМЕНТ» ====================
-     Таблица курсов: A — наименование программы, B — количество академических часов,
-     C — срок освоения (дней), D — тип диплома (ДПП / УПК / пусто). По умолчанию
-     показываем документ по курсу из карточки OmniDesk; можно выбрать любой другой курс. */
+     Таблица «Длительность курсов», лист «Лист1». 21.12.2026 колонки переставили:
+     A «Название компании», B часы, C срок, D «Ссылка на компанию», E «Сайт компании»,
+     F «Наименование программы», G «Установленный флаг», H «Выдается по факту».
+     Читаем по НАЗВАНИЯМ колонок (docSheetCols), а не по номерам: таблицу уже
+     переставляли, и старый разбор показывал вместо документа ссылку на компанию.
+     По умолчанию показываем документ по курсу из карточки OmniDesk; можно выбрать
+     любой другой курс. */
   const DOC_SHEET_CSV =
     'https://docs.google.com/spreadsheets/d/1p0Yo4ikx_AegiJitKjgAiYN7ydpHcENIjT-3Xppkon4/gviz/tq?tqx=out:csv&gid=0';
   const DOC_FULL = {
@@ -7633,6 +7637,34 @@
       .replace(/(^|[^а-яё])про(?![а-яё])/g, '$1pro')   // «ПРО» кириллицей = «PRO» латиницей
       .replace(/[а-яіѕ]/g, function (ch) { return DOC_FOLD[ch] || ch; })
       .replace(/[^a-zа-я0-9]+/g, ' ').trim();
+  }
+
+  // Индексы колонок листа «Лист1» ищем по шапке: таблицу переставляли 21.12.2026
+  // (добавили «Ссылка на компанию», «Сайт компании», «Установленный флаг», «Выдается по факту»).
+  // Если шапку не узнали — старый формат A/B/C/D (наименование, часы, срок, тип диплома).
+  function docSheetCols(rows) {
+    for (let ri = 0; ri < Math.min(rows.length, 10); ri++) {
+      const h = (rows[ri] || []).map(function (v) { return String(v || '').toLowerCase().replace(/\s+/g, ' ').trim(); });
+      const col = function (re) { for (let i = 0; i < h.length; i++) if (re.test(h[i])) return i; return -1; };
+      const hours = col(/количеств.*часов/), program = col(/наименование программы/), company = col(/название компании/);
+      if (hours === -1 || (program === -1 && company === -1)) continue;
+      let doc = col(/выда[её]тся по факту/);
+      if (doc === -1) doc = col(/тип диплома/);
+      return {
+        headerRow: ri, hours: hours, program: program, company: company,
+        srok: col(/срок освоения/), doc: doc, flag: col(/установленный флаг/),
+        companyUrl: col(/ссылка на компанию/), site: col(/сайт компании/)
+      };
+    }
+    return { headerRow: 0, hours: 1, srok: 2, program: 0, company: -1, doc: 3, flag: -1, companyUrl: -1, site: -1 };
+  }
+  function docCell(r, i) { return i >= 0 ? String((r && r[i]) || '').trim() : ''; }
+  // У строки таблицы два названия: «Название компании» (админка / поле «Курс» OmniDesk)
+  // и «Наименование программы». Ищем и сравниваем по обоим.
+  function docNames(it) {
+    const out = [];
+    [it.company, it.course].forEach(function (x) { if (x && out.indexOf(x) === -1) out.push(x); });
+    return out;
   }
 
   function gmText(url) {
@@ -7687,19 +7719,25 @@
     });
   }
 
-  let docMapCache = null; // { list:[{course,doc,hours,srok,section,resale?}], byNorm:{} }
+  let docMapCache = null; // { list:[{course,company,doc,hours,srok,section,flag,companyUrl,site,resale?}], byNorm:{} }
   function loadDocMap() {
     if (docMapCache) return Promise.resolve(docMapCache);
     return gmText(DOC_SHEET_CSV + '&_cb=' + Date.now()).then(function (csv) {
       if (/<!doctype|<html|accounts\.google\.com/i.test(csv.slice(0, 400))) throw new Error('NOAUTH');
       const rows = parseCsv(csv);
+      const cols = docSheetCols(rows);
       const list = []; let section = '';
       rows.forEach(function (r, idx) {
-        const course = (r[0] || '').trim(), hours = (r[1] || '').trim(), srok = (r[2] || '').trim(), doc = (r[3] || '').trim();
-        if (!course) return;
-        if (idx === 0) return;                                  // строка заголовков
-        if (!hours && !srok && !doc) { section = course; return; } // раздел / подраздел (если появится)
-        list.push({ course: course, doc: doc, hours: hours, srok: srok, section: section });
+        if (idx <= cols.headerRow) return;                       // строка заголовков
+        const company = docCell(r, cols.company), program = docCell(r, cols.program);
+        const name = program || company;
+        const hours = docCell(r, cols.hours), srok = docCell(r, cols.srok), doc = docCell(r, cols.doc);
+        if (!name) return;
+        if (!hours && !srok && !doc) { section = name; return; } // раздел / подраздел (если появится)
+        list.push({
+          course: name, company: company || name, doc: doc, hours: hours, srok: srok, section: section,
+          flag: docCell(r, cols.flag), companyUrl: docCell(r, cols.companyUrl), site: docCell(r, cols.site),
+        });
       });
       if (!list.length) throw new Error('таблица пустая');
       // ресейл — отдельно; если он не прочитался, основная таблица всё равно работает
@@ -7707,9 +7745,14 @@
         console.warn('[eduson-helper] ресейл-курсы не прочитались:', e && e.message);
         return [];
       }).then(function (resale) {
+        // Точное совпадение может прийти из любой из двух колонок-названий. «Название
+        // компании» кладём первым (это то, что обычно стоит в поле «Курс» OmniDesk),
+        // «Наименование программы» — вторым; если ключ уже занят — не перетираем.
         const byNorm = {};
-        list.forEach(function (it) { byNorm[docNorm(it.course)] = it; });
-        resale.forEach(function (it) { list.push(it); byNorm[docNorm(it.course)] = it; });
+        const put = function (name, it) { const k = docNorm(name); if (k && !byNorm[k]) byNorm[k] = it; };
+        list.forEach(function (it) { put(it.company, it); });
+        list.forEach(function (it) { put(it.course, it); });
+        resale.forEach(function (it) { list.push(it); const k = docNorm(it.course); if (k) byNorm[k] = it; });
         docMapCache = { list: list, byNorm: byNorm };
         return docMapCache;
       });
@@ -7727,7 +7770,9 @@
       rows.forEach(function (r) {
         const a = (r[0] || '').trim(), b = (r[1] || '').trim(), c = (r[2] || '').trim();
         if (/^Отправляем шаблон/i.test(b)) {
-          cur = { name: a, isGuarantee: /^Гарантия/i.test(a), courses: [], lines: [], offerLink: '', important: '', isDefault: false };
+          // «Новая гарантия содействия труд-ву» — тоже гарантия (просто другая оферта),
+          // поэтому ищем слово «гарантия» в любом месте заголовка, а не только в начале.
+          cur = { name: a, isGuarantee: /гаранти/i.test(a), courses: [], lines: [], offerLink: '', important: '', isDefault: false };
           groups.push(cur);
           return;
         }
@@ -7777,15 +7822,19 @@
     // а) запись таблицы целиком входит в курс из карточки (карточка = «... тариф Базовый») — самую длинную
     let a = null, aLen = 0;
     map.list.forEach(function (it) {
-      const ni = docNorm(it.course);
-      if (ni && ni.length >= 5 && n.indexOf(ni) !== -1 && ni.length > aLen) { a = it; aLen = ni.length; }
+      docNames(it).forEach(function (nm) {
+        const ni = docNorm(nm);
+        if (ni && ni.length >= 5 && n.indexOf(ni) !== -1 && ni.length > aLen) { a = it; aLen = ni.length; }
+      });
     });
     if (a) return { item: a, exact: false };
     // б) наоборот — курс из карточки входит в запись таблицы — самую короткую (ближе к запросу)
     let b = null, bLen = 1e9;
     map.list.forEach(function (it) {
-      const ni = docNorm(it.course);
-      if (ni && n.length >= 5 && ni.indexOf(n) !== -1 && ni.length < bLen) { b = it; bLen = ni.length; }
+      docNames(it).forEach(function (nm) {
+        const ni = docNorm(nm);
+        if (ni && n.length >= 5 && ni.indexOf(n) !== -1 && ni.length < bLen) { b = it; bLen = ni.length; }
+      });
     });
     if (b) return { item: b, exact: false };
     // в) совпадение по значимым словам — только если совпало ≥2 (иначе не гадаем)
@@ -7793,7 +7842,7 @@
     if (words.length >= 2) {
       let hit = null, hs = 0;
       map.list.forEach(function (it) {
-        const hay = docNorm(it.course);
+        const hay = docNames(it).map(docNorm).join(' ');
         const s = words.filter(function (w) { return hay.indexOf(w) !== -1; }).length;
         if (s > hs) { hs = s; hit = it; }
       });
@@ -7832,16 +7881,23 @@
       } else {
         const card = elt('div', 'border:1px solid ' + ACC_BD + ';background:#F0F9FF;border-radius:12px;padding:10px 12px;');
         card.appendChild(elt('div', 'font-size:11px;color:#6B7280;font-weight:700;line-height:1.35;', it.course));
+        if (it.company && docNorm(it.company) !== docNorm(it.course)) {
+          card.appendChild(elt('div', 'font-size:10px;color:#9CA3AF;font-weight:600;line-height:1.35;margin-top:1px;', 'компания: ' + it.company));
+        }
         card.appendChild(elt('div', 'font-weight:900;font-size:17px;color:' + ACC_DEEP + ';margin-top:3px;', it.doc || 'документ не указан'));
         const meta = [];
         if (it.hours) meta.push(it.hours + ' ак. ч.');
         if (it.srok) meta.push(it.srok + ' дн. освоения');
         if (meta.length) card.appendChild(elt('div', 'font-size:11px;color:#9CA3AF;font-weight:600;margin-top:4px;', meta.join(' · ')));
+        if (it.flag && it.flag !== 'Авто') {
+          card.appendChild(elt('div', 'font-size:10.5px;color:#6B7280;font-weight:700;margin-top:4px;line-height:1.4;',
+            'Установленный флаг: ' + it.flag + (docNorm(it.flag) !== docNorm(it.doc) ? ' — выдается по факту: ' + (it.doc || 'не указан') : '')));
+        }
         if (it.resale) card.appendChild(elt('div', 'font-size:10.5px;color:#B45309;font-weight:700;margin-top:5px;line-height:1.4;', '🅿️ Курс ресейла (TeachMeSkills) — на нашей платформе его нет'));
         if (note) card.appendChild(elt('div', 'font-size:10.5px;color:#9CA3AF;font-weight:600;margin-top:5px;line-height:1.4;', note));
         result.appendChild(card);
       }
-      showGuarantee(it ? it.course : rawCourse);
+      showGuarantee(it ? docNames(it).concat(rawCourse ? [rawCourse] : []) : [rawCourse]);
     }
 
     function guarCard(g) {
@@ -7862,11 +7918,19 @@
     let guarMapPromise = null;
     function showGuarantee(courseName) {
       guarBox.innerHTML = '';
-      if (!courseName) return;
+      const names = (Array.isArray(courseName) ? courseName : [courseName]).filter(Boolean);
+      if (!names.length) return;
       guarBox.appendChild(elt('div', 'font-size:11px;color:#9CA3AF;font-weight:600;', 'Проверяю гарантию трудоустройства…'));
       if (!guarMapPromise) guarMapPromise = loadGuarMap();
       guarMapPromise.then(function (map) {
-        const g = matchGuarantee(map, courseName);
+        // У курса два названия (компания и программа) — гарантия может найтись по любому.
+        // Если ни одно не попало в именную группу — показываем группу «Обычная помощь».
+        let g = null;
+        for (let i = 0; i < names.length && !g; i++) {
+          const hit = matchGuarantee(map, names[i]);
+          if (hit && !hit.isDefault) g = hit;
+        }
+        if (!g) g = map.defaultGroup;
         guarBox.innerHTML = '';
         if (g) guarBox.appendChild(guarCard(g));
       }).catch(function (e) {
@@ -7888,7 +7952,7 @@
         listBox.innerHTML = '';
         if (!terms.length) { listBox.style.display = 'none'; return; }
         const hits = map.list.filter(function (it) {
-          const hay = docNorm(it.course) + ' ' + docNorm(it.section);
+          const hay = docNorm(it.course) + ' ' + docNorm(it.company) + ' ' + docNorm(it.section);
           return terms.every(function (t) { return hay.indexOf(t) !== -1; });
         }).slice(0, 60);
         if (!hits.length) {
@@ -7898,7 +7962,9 @@
             const row = elt('div', 'padding:7px 11px;cursor:pointer;border-bottom:1px solid #F3F4F6;');
             row.appendChild(elt('div', 'font-size:12px;font-weight:700;color:#111827;line-height:1.3;', it.course));
             row.appendChild(elt('div', 'font-size:10.5px;color:#6B7280;font-weight:600;margin-top:1px;',
-              (it.doc || 'документ не указан') + (it.section ? '  ·  ' + it.section : '')));
+              (it.doc || 'документ не указан')
+              + (it.company && docNorm(it.company) !== docNorm(it.course) ? '  ·  ' + it.company : '')
+              + (it.section ? '  ·  ' + it.section : '')));
             row.onmouseenter = function () { row.style.background = '#F0F9FF'; };
             row.onmouseleave = function () { row.style.background = 'transparent'; };
             row.onclick = function () {
