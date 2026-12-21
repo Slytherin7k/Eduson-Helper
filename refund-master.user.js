@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Refund Master (Возврат-мастер)
 // @namespace    eduson-refund-master
-// @version      1.58.4
+// @version      1.58.5
 // @description  Помощник по возвратам: собирает данные из amoCRM (ФИО клиента — из карточки OmniDesk, при неполном имени добирает из админки Эдюсон); широкая панель в две колонки (анкета + данные амо + строка таблицы слева; после переговоров + ТГ + Weeek справа); строка таблицы одной вставкой A→X; сообщения ТГ/РГ/Weeek по сценарию кейса.
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -845,8 +845,10 @@
   }
 
   // Таблица длительности программ (курс → срок освоения в днях). Публичная, gviz-CSV.
-  // Столбцы: A Наименование программы | B Кол-во академ. часов | C Срок освоения, дней | D Тип диплома.
-  // В расчёте используется срок освоения из столбца C.
+  // 21.12.2026 колонки переставили: A Название компании | B часы | C срок | D ссылка |
+  // E сайт | F Наименование программы | G флаг | H выдается по факту. Поэтому читаем по
+  // ЗАГОЛОВКАМ (durSheetCols), а не по номерам: срок — по-прежнему C, название — F.
+  // В расчёте используется срок освоения из колонки «Срок освоения, дней».
   const DURATION_SHEET_ID = '1p0Yo4ikx_AegiJitKjgAiYN7ydpHcENIjT-3Xppkon4';
   const DURATION_CSV_URL = 'https://docs.google.com/spreadsheets/d/' + DURATION_SHEET_ID +
     '/gviz/tq?tqx=out:csv&gid=0';
@@ -1356,13 +1358,31 @@
   }
 
   let _durRows = null;
+  // Индексы колонок листа «Лист1» по шапке. Старый формат (A программа/B часы/C срок)
+  // тоже поддержан — на случай, если таблицу вернут назад.
+  function durSheetCols(rows) {
+    for (let ri = 0; ri < Math.min(rows.length, 10); ri++) {
+      const h = (rows[ri] || []).map(x => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim());
+      const col = re => h.findIndex(x => re.test(x));
+      const hours = col(/количеств.*часов/), days = col(/срок освоения/);
+      if (hours < 0 || days < 0) continue;
+      return { headerRow: ri, hours, days, program: col(/наименование программы/), company: col(/название компании/) };
+    }
+    return { headerRow: 0, hours: 1, days: 2, program: 0, company: -1 };
+  }
   function fetchDurationRows() {
     if (_durRows) return Promise.resolve(_durRows);
     return gmFetchText(DURATION_CSV_URL + '&_cb=' + Date.now()).then(text => {
       if (looksLikeLoginPage(text)) throw new Error('нужен вход в Google');
-      const rows = parseCsvRows(text).slice(1)
-        .map(r => ({ name: (r[0] || '').trim(), hours: (r[1] || '').trim(), days: (r[2] || '').trim() }))
-        .filter(r => r.name && (r.hours || r.days));
+      const all = parseCsvRows(text), cols = durSheetCols(all), rows = [];
+      all.forEach((r, i) => {
+        if (i <= cols.headerRow) return;
+        const hours = (r[cols.hours] || '').trim(), days = (r[cols.days] || '').trim();
+        // Название берем из «Наименование программы» (как было в старой колонке A);
+        // если колонки нет (старый формат) — из первой колонки.
+        const name = cols.program >= 0 ? (r[cols.program] || '').trim() : (r[0] || '').trim();
+        if (name && (hours || days)) rows.push({ name, hours, days });
+      });
       if (!rows.length) throw new Error('таблица длительности пустая');
       _durRows = rows;
       return rows;
@@ -5101,7 +5121,7 @@
   if (location.hostname === 'docs.google.com') {
     if (location.pathname.indexOf(CALC_ID) >= 0) calcWorker();   // вкладка калькулятора, открытая мастером
   } else if (location.hostname.endsWith('omnidesk.ru')) {
-    console.log(TAG, 'запущен, версия 1.58.4');
+    console.log(TAG, 'запущен, версия 1.58.5');
     keepSynced(function () {
       removeLauncher();
       ensureMenuItem();
