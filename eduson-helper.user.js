@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Helper — помощник куратора
 // @namespace    eduson-helper
-// @version      1.62.6
+// @version      1.62.7
 // @description  Помощник куратора в OmniDesk: магнит заполняет карточку клиента из amoCRM (ФИО, email, телефон, курс, поддержка, админка), кнопка-ключ — логин-линки, кнопка-чат — готовые пинги в Телеграм и поиск по справочнику тегов Эдюсон
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -140,7 +140,7 @@
 
   /* ================================================ */
 
-  const VER = '1.62.6';
+  const VER = '1.62.7';
   const STORE_KEY = 'lastClient';
   const DEBUG_KEY = 'lastDebug';
   const IS_AMO  = location.hostname.endsWith('amocrm.ru');
@@ -6519,7 +6519,17 @@
         onload: function (r) {
           if (r.status >= 200 && r.status < 300) { let j = {}; try { j = JSON.parse(r.responseText || '{}'); } catch (e) {} resolve(j); }
           else if (r.status === 401 || r.status === 403) reject(new Error('NOAUTH'));
-          else reject(new Error('http-' + r.status + ' ' + String(r.responseText || '').slice(0, 400)));
+          else {
+            // Notion кладёт причину отказа в debugMessage/ message — показываем её, а не
+            // только обрезанное начало JSON (иначе в ошибке видно лишь «ValidationError»).
+            let detail = '';
+            try {
+              const err = JSON.parse(r.responseText || '{}');
+              detail = err.debugMessage || err.message || '';
+            } catch (e) {}
+            if (!detail) detail = String(r.responseText || '').slice(0, 400);
+            reject(new Error('http-' + r.status + (detail ? ' — ' + detail : '')));
+          }
         },
         onerror: function () { reject(new Error('сеть')); },
         ontimeout: function () { reject(new Error('таймаут')); }
@@ -6607,9 +6617,9 @@
         type: 'page', id: NEW, version: 1, alive: true,
         parent_id: FAQ_COLLECTION, parent_table: 'collection', space_id: FAQ_SPACE,
         properties: props,
-        created_time: now, last_edited_time: now,
-        created_by_table: 'notion_user', created_by_id: me,
-        last_edited_by_table: 'notion_user', last_edited_by_id: me
+        // Автора и редактора Notion берёт из активной сессии сам (created_by_id не передаём:
+        // если notionMe() вернул не того пользователя, Notion отклоняет всю транзакцию).
+        created_time: now, last_edited_time: now
       }
     }];
     const resp = await notionTx(ops);
@@ -6708,9 +6718,8 @@
         type: 'page', id: NEW, version: 1, alive: true,
         parent_id: RESUME_COLLECTION, parent_table: 'collection', space_id: RESUME_SPACE,
         properties: props,
-        created_time: now, last_edited_time: now,
-        created_by_table: 'notion_user', created_by_id: me,
-        last_edited_by_table: 'notion_user', last_edited_by_id: me
+        // created_by_id/last_edited_by_id не передаём — Notion ставит их из активной сессии.
+        created_time: now, last_edited_time: now
       }
     }];
     const resp = await notionTxResume(ops);
@@ -7324,9 +7333,7 @@
         pointer: { table: 'block', id: NEW, spaceId: CONS_SPACE }, path: [], command: 'set', args: {
           type: 'page', id: NEW, version: 1, alive: true,
           parent_id: CONS_COLLECTION, parent_table: 'collection', space_id: CONS_SPACE,
-          properties: props, created_time: now, last_edited_time: now,
-          created_by_table: 'notion_user', created_by_id: me,
-          last_edited_by_table: 'notion_user', last_edited_by_id: me
+          properties: props, created_time: now, last_edited_time: now
         }
       }];
       if (!withBody) return ops;
@@ -7346,9 +7353,7 @@
           pointer: { table: 'block', id: bid, spaceId: CONS_SPACE }, path: [], command: 'set', args: {
             type: 'numbered_list', id: bid, version: 1, alive: true,
             parent_id: NEW, parent_table: 'block', space_id: CONS_SPACE,
-            properties: { title: rt }, created_time: now, last_edited_time: now,
-            created_by_table: 'notion_user', created_by_id: me,
-            last_edited_by_table: 'notion_user', last_edited_by_id: me
+            properties: { title: rt }, created_time: now, last_edited_time: now
           }
         });
         ops.push({ pointer: { table: 'block', id: NEW, spaceId: CONS_SPACE }, path: ['content'], command: 'listAfter', args: prev ? { id: bid, after: prev } : { id: bid } });
