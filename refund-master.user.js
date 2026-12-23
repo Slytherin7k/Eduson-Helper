@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Refund Master (Возврат-мастер)
 // @namespace    eduson-refund-master
-// @version      1.58.5
+// @version      1.58.6
 // @description  Помощник по возвратам: собирает данные из amoCRM (ФИО клиента — из карточки OmniDesk, при неполном имени добирает из админки Эдюсон); широкая панель в две колонки (анкета + данные амо + строка таблицы слева; после переговоров + ТГ + Weeek справа); строка таблицы одной вставкой A→X; сообщения ТГ/РГ/Weeek по сценарию кейса.
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -17,6 +17,7 @@
 // @grant        GM_xmlhttpRequest
 // @connect      eduson.amocrm.ru
 // @connect      eduson.tv
+// @connect      backoffice.eduson.tv
 // @connect      docs.google.com
 // @connect      app.asana.com
 // @connect      api.weeek.net
@@ -1046,7 +1047,7 @@
      Курс студента = отдельный пользователь (sub user) у суперюзера. «Заблокировать курс» = поставить у него
      галочку «Archived» (`user[archived]`) в форме редактирования; статус в списке суперюзера станет «blocked».
      Не удаляем ничего. Форму отправляем ЦЕЛИКОМ (как браузер), меняя только эту галочку, и перечитываем. */
-  const EDU_ADMIN = 'https://www.eduson.tv';
+  const EDU_ADMIN = 'https://backoffice.eduson.tv';
   function gmPostForm(url, bodyStr, referer) {
     return new Promise(function (resolve, reject) {
       GM_xmlhttpRequest({
@@ -1067,17 +1068,17 @@
   // Курсы студента: [{uid, company, status}] — по ссылкам из поля «АДМИНКА» (7302) карточки OmniDesk.
   async function adminStudentCourses() {
     const raw = omniCardField(7302) || '';
-    let superIds = (raw.match(/\/admin\/super_users\/(\d+)/g) || []).map(function (m) { return m.match(/(\d+)/)[1]; });
-    const userIds = (raw.match(/\/admin\/users\/(\d+)/g) || []).map(function (m) { return m.match(/(\d+)/)[1]; });
+    let superIds = (raw.match(/\/super_users\/(\d+)/g) || []).map(function (m) { return m.match(/(\d+)/)[1]; });
+    const userIds = (raw.match(/\/users\/(\d+)/g) || []).map(function (m) { return m.match(/(\d+)/)[1]; });
     if (!superIds.length && !userIds.length) throw new Error('в карточке нет ссылки в поле «АДМИНКА»');
     for (const uid of userIds.slice(0, 2)) {   // из страницы пользователя берём его суперюзера
-      const t = await _gmFetchTextImpl(EDU_ADMIN + '/admin/users/' + uid + '?language=ru');
-      const m = t.match(/Super User:\s*(?:<[^>]*>\s*)*(\d+)/i) || t.match(/\/admin\/super_users\/(\d+)/);
+      const t = await _gmFetchTextImpl(EDU_ADMIN + '/users/' + uid + '?language=ru');
+      const m = t.match(/Super User:\s*(?:<[^>]*>\s*)*(\d+)/i) || t.match(/\/super_users\/(\d+)/);
       if (m && superIds.indexOf(m[1]) === -1) superIds.push(m[1]);
     }
     const out = [];
     for (const sid of superIds.slice(0, 2)) {
-      const doc = parseHtml(await _gmFetchTextImpl(EDU_ADMIN + '/admin/super_users/' + sid + '?language=ru'));
+      const doc = parseHtml(await _gmFetchTextImpl(EDU_ADMIN + '/super_users/' + sid + '?language=ru'));
       let tbl = null;
       doc.querySelectorAll('table').forEach(function (t) {
         const head = (t.querySelector('tr') || {}).textContent || '';
@@ -1087,18 +1088,18 @@
       const heads = Array.from(tbl.querySelectorAll('tr')[0].querySelectorAll('th,td')).map(function (x) { return x.textContent.trim().toLowerCase(); });
       const iC = heads.indexOf('company'), iS = heads.indexOf('status');
       Array.from(tbl.querySelectorAll('tr')).slice(1).forEach(function (tr) {
-        const a = tr.querySelector('a[href*="/admin/users/"]');
-        const m = a && a.getAttribute('href').match(/\/admin\/users\/(\d+)/);
+        const a = tr.querySelector('a[href*="/users/"]');
+        const m = a && a.getAttribute('href').match(/\/users\/(\d+)/);
         const td = Array.from(tr.querySelectorAll('td')).map(function (x) { return x.textContent.replace(/\s+/g, ' ').trim(); });
         if (m) out.push({ uid: m[1], company: iC >= 0 ? td[iC] : '', status: iS >= 0 ? td[iS] : '' });
       });
     }
     // Студент БЕЗ суперюзера (одиночный аккаунт, «Groups: Default»): курсов-суб-пользователей нет, блокируем сам аккаунт —
-    // у него та же форма с галочкой «Archived» (/admin/users/<id>/edit).
+    // у него та же форма с галочкой «Archived» (/users/<id>/edit).
     if (!out.length && userIds.length) {
       for (const uid of userIds.slice(0, 2)) {
         try {
-          const doc = parseHtml(await _gmFetchTextImpl(EDU_ADMIN + '/admin/users/' + uid + '/edit?language=ru'));
+          const doc = parseHtml(await _gmFetchTextImpl(EDU_ADMIN + '/users/' + uid + '/edit?language=ru'));
           const cb = doc.querySelector('input[type=checkbox][name="user[archived]"]');
           if (!cb) continue;
           const sel = doc.querySelector('select[name="user[company_id]"]');
@@ -1112,7 +1113,7 @@
   }
   // Поставить/снять «Archived» у курса-пользователя uid. Перечитывает форму и бросает ошибку, если не сработало.
   async function adminSetArchived(uid, archived) {
-    const editUrl = EDU_ADMIN + '/admin/users/' + uid + '/edit?language=ru';
+    const editUrl = EDU_ADMIN + '/users/' + uid + '/edit?language=ru';
     const doc = parseHtml(await _gmFetchTextImpl(editUrl));
     const form = doc.querySelector('form#edit_user_' + uid) ||
       Array.from(doc.forms).find(function (f) { return f.querySelector('[name="user[archived]"]'); });
@@ -1631,22 +1632,22 @@
 
   // Полное ФИО из админки Эдюсон — если в карточке/амо только имя.
   // Берём ссылку(и) из поля АДМИНКА сайдбара:
-  //  /admin/users/<id>       → <h1> страницы = «Фамилия Имя»
-  //  /admin/super_users/<id> → таблица Sub Users, колонки First Name / Last Name → «Фамилия Имя»
+  //  /users/<id>       → <h1> страницы = «Фамилия Имя»
+  //  /super_users/<id> → таблица Sub Users, колонки First Name / Last Name → «Фамилия Имя»
   //                            (строку выбираем по совпадению email/телефона клиента, иначе первую полную)
   async function fetchAdminFio(seedEmail, seedPhone) {
     const raw = omniCardField(7302) || '';
-    const userIds = (raw.match(/\/admin\/users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
-    const superIds = (raw.match(/\/admin\/super_users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
+    const userIds = (raw.match(/\/users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
+    const superIds = (raw.match(/\/super_users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
     if (!userIds.length && !superIds.length) return '';
-    const A = 'https://www.eduson.tv';
+    const A = EDU_ADMIN;
     const digits = s => String(s || '').replace(/\D/g, '').slice(-10);
     const wantPhone = digits(seedPhone), wantEmail = String(seedEmail || '').toLowerCase().trim();
     const norm = s => String(s || '').replace(/\s+/g, ' ').trim();
 
     for (const uid of userIds.slice(0, 3)) {
       try {
-        const doc = new DOMParser().parseFromString(await gmFetchText(A + '/admin/users/' + uid + '?language=ru'), 'text/html');
+        const doc = new DOMParser().parseFromString(await gmFetchText(A + '/users/' + uid + '?language=ru'), 'text/html');
         const h1 = norm((doc.querySelector('h1') || {}).textContent);
         if (looksLikeFio(h1)) return h1;
       } catch (e) { if (e.message === 'NOAUTH') return ''; }
@@ -1654,7 +1655,7 @@
 
     for (const sid of superIds.slice(0, 2)) {
       try {
-        const doc = new DOMParser().parseFromString(await gmFetchText(A + '/admin/super_users/' + sid + '?language=ru'), 'text/html');
+        const doc = new DOMParser().parseFromString(await gmFetchText(A + '/super_users/' + sid + '?language=ru'), 'text/html');
         let tbl = null;
         doc.querySelectorAll('table').forEach(t => {
           const head = (t.querySelector('tr') || {}).textContent || '';
@@ -1698,17 +1699,17 @@
 
   // «Пройдено, %» курса — со страницы статистики студента на платформе курса
   // (та же, что куратор смотрит из инкогнито; открывается админ-логином Натальи).
-  // Путь: поле АДМИНКА → /admin/users/<id> (для суперюзера — sub-user по совпадению курса/почты/тел.)
+  // Путь: поле АДМИНКА → /users/<id> (для суперюзера — sub-user по совпадению курса/почты/тел.)
   //       → кабинет /ru/users/<id>/stats → ссылка «Курс: …» = учебный план
   //       /ru/users/<id>/assignments/<N> → точный процент в шапке (.academy-plan-header .progress-scale__value).
   let _pctDebug = '';   // как мастер нашёл процент — показывается в отчёте «ⓘ»
   async function fetchProgressPct(courseName, seedEmail, seedPhone) {
     _pctDebug = '';
     const raw = omniCardField(7302) || '';
-    const userIds = (raw.match(/\/admin\/users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
-    const superIds = (raw.match(/\/admin\/super_users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
+    const userIds = (raw.match(/\/users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
+    const superIds = (raw.match(/\/super_users\/(\d+)/g) || []).map(m => m.match(/(\d+)/)[1]);
     if (!userIds.length && !superIds.length) return '';
-    const A = 'https://www.eduson.tv';
+    const A = EDU_ADMIN;
     const digits = s => String(s || '').replace(/\D/g, '').slice(-10);
     const wantPhone = digits(seedPhone), wantEmail = String(seedEmail || '').toLowerCase().trim();
     const lc = s => String(s || '').toLowerCase().replace(/ё/g, 'е');
@@ -1727,7 +1728,7 @@
     let ids = userIds.slice(0, 3), lockedUid = '';
     for (const sid of superIds.slice(0, 2)) {
       try {
-        const doc = new DOMParser().parseFromString(await gmFetchText(A + '/admin/super_users/' + sid + '?language=ru'), 'text/html');
+        const doc = new DOMParser().parseFromString(await gmFetchText(A + '/super_users/' + sid + '?language=ru'), 'text/html');
         let tbl = null;
         doc.querySelectorAll('table').forEach(t => {
           const head = (t.querySelector('tr') || {}).textContent || '';
@@ -1738,7 +1739,7 @@
         const iE = heads.indexOf('email'), iP = heads.indexOf('phone'), iC = heads.indexOf('company');
         const rows = [...tbl.querySelectorAll('tr')].slice(1);
         const cells = tr => [...tr.querySelectorAll('td')].map(td => td.textContent.trim());
-        const uidOf = tr => { const a = tr.querySelector('a[href*="/admin/users/"]'); const m = a && a.getAttribute('href').match(/\/admin\/users\/(\d+)/); return m ? m[1] : ''; };
+        const uidOf = tr => { const a = tr.querySelector('a[href*="/users/"]'); const m = a && a.getAttribute('href').match(/\/users\/(\d+)/); return m ? m[1] : ''; };
         let picked = null, bestSc = 0;
         if (iC >= 0 && courseName) {
           rows.forEach(tr => { const sc = courseScore(courseName, cells(tr)[iC]); if (sc > bestSc) { bestSc = sc; picked = tr; } });
@@ -1772,7 +1773,7 @@
     };
     for (const uid of ids.slice(0, 4)) {
       try {
-        const adoc = new DOMParser().parseFromString(await gmFetchText(A + '/admin/users/' + uid + '?language=ru'), 'text/html');
+        const adoc = new DOMParser().parseFromString(await gmFetchText(A + '/users/' + uid + '?language=ru'), 'text/html');
         const sLink = adoc.querySelector('a[href*="/ru/users/"][href*="/stats"]');
         if (!okUrl(sLink && sLink.getAttribute('href'))) continue;
         const sdoc = new DOMParser().parseFromString(await gmFetchText(sLink.getAttribute('href')), 'text/html');
@@ -4304,7 +4305,7 @@
             renderBlkList(courses);
           } catch (e) {
             statusBox.style.color = '#B45309';
-            statusBox.textContent = '⚠️ ' + (e && e.message === 'NOAUTH' ? 'Админка не пустила: открой eduson.tv/admin в соседней вкладке, войди и повтори' : ((e && e.message) || e)) + '. Проверь курс в админке вручную.';
+            statusBox.textContent = '⚠️ ' + (e && e.message === 'NOAUTH' ? 'Админка не пустила: открой backoffice.eduson.tv в соседней вкладке, войди и повтори' : ((e && e.message) || e)) + '. Проверь курс в админке вручную.';
           }
           blkBusy = false; b.disabled = false;
         };
@@ -4326,7 +4327,7 @@
       } catch (e) {
         blkList.innerHTML = '';
         blkList.appendChild(el('div', 'font-size:11.5px;color:#B45309;line-height:1.4;',
-          '⚠️ ' + (e && e.message === 'NOAUTH' ? 'Админка не пустила: открой eduson.tv/admin в соседней вкладке, войди и нажми «обновить список»' : ((e && e.message) || e))));
+          '⚠️ ' + (e && e.message === 'NOAUTH' ? 'Админка не пустила: открой backoffice.eduson.tv в соседней вкладке, войди и нажми «обновить список»' : ((e && e.message) || e))));
       }
       blkBusy = false;
     };
