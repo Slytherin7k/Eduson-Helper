@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Eduson Helper — помощник куратора
 // @namespace    eduson-helper
-// @version      1.62.7
+// @version      1.62.8
 // @description  Помощник куратора в OmniDesk: магнит заполняет карточку клиента из amoCRM (ФИО, email, телефон, курс, поддержка, админка), кнопка-ключ — логин-линки, кнопка-чат — готовые пинги в Телеграм и поиск по справочнику тегов Эдюсон
 // @author       Astanina Natalia
 // @homepageURL  https://github.com/Slytherin7k/Eduson-Helper
@@ -17,6 +17,7 @@
 // @connect      eduson.amocrm.ru
 // @connect      amocrm.ru
 // @connect      eduson.tv
+// @connect      backoffice.eduson.tv
 // @connect      docs.google.com
 // @connect      assets.eduson.academy
 // @connect      eduson.academy
@@ -74,7 +75,7 @@
 
   // Админка Эдюсона: искать ссылку на Super User и вписывать её в поле «АДМИНКА»
   const ADMIN_LOOKUP = true;
-  const ADMIN_BASE   = 'https://www.eduson.tv';
+  const ADMIN_BASE   = 'https://backoffice.eduson.tv';
 
   // Сопоставление названий курсов из amo → названия в OmniDesk
   // Формат: [регулярное_выражение_для_поиска_в_amo, название_в_омнидеске, месяцы_поддержки]
@@ -140,7 +141,7 @@
 
   /* ================================================ */
 
-  const VER = '1.62.7';
+  const VER = '1.62.8';
   const STORE_KEY = 'lastClient';
   const DEBUG_KEY = 'lastDebug';
   const IS_AMO  = location.hostname.endsWith('amocrm.ru');
@@ -240,7 +241,7 @@
   }
 
   function adminLooksLikeLogin(html) {
-    return /type=["']password["']/i.test(html) && !/admin\/(super_users|users)\b/i.test(html);
+    return /type=["']password["']/i.test(html) && !/Admin Zone|\/super_users\b|\/users\/\d+/i.test(html);
   }
 
   function parseSuperUserIdsFromList(html) {
@@ -248,7 +249,7 @@
     const ids = [];
     doc.querySelectorAll('table tr').forEach(function (tr) {
       let id = null;
-      const a = tr.querySelector('a[href*="/admin/super_users/"]');
+      const a = tr.querySelector('a[href*="/super_users/"]');
       if (a) { const m = a.getAttribute('href').match(/super_users\/(\d+)/); if (m) id = m[1]; }
       if (!id) {
         const td = tr.querySelector('td');
@@ -263,9 +264,9 @@
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const rows = [];
     doc.querySelectorAll('table tr').forEach(function (tr) {
-      const a = tr.querySelector('a[href*="/admin/users/"]');
+      const a = tr.querySelector('a[href*="/users/"]');
       if (!a) return;
-      const m = a.getAttribute('href').match(/\/admin\/users\/(\d+)/);
+      const m = a.getAttribute('href').match(/\/users\/(\d+)/);
       if (m && !rows.some(r => r.uid === m[1])) rows.push({ uid: m[1], text: (tr.textContent || '') });
     });
     return rows;
@@ -276,7 +277,7 @@
     const p = Array.prototype.find.call(doc.querySelectorAll('p'),
       pp => /^\s*Super User\s*:/i.test(pp.textContent || ''));
     if (!p) return null;
-    const a = p.querySelector('a[href*="/admin/super_users/"]');
+    const a = p.querySelector('a[href*="/super_users/"]');
     if (!a) return null;
     const m = a.getAttribute('href').match(/super_users\/(\d+)/);
     return m ? m[1] : null;
@@ -286,7 +287,7 @@
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const courses = [];
     doc.querySelectorAll('table tr').forEach(function (tr) {
-      const a = tr.querySelector('a[href*="/admin/companies/"]');
+      const a = tr.querySelector('a[href*="/companies/"]');
       if (a) {
         const t = (a.textContent || '').trim();
         if (t && courses.indexOf(t) === -1) courses.push(t);
@@ -295,9 +296,9 @@
     return courses;
   }
 
-  function superUserUrl(id) { return ADMIN_BASE + '/admin/super_users/' + id + '?language=ru'; }
+  function superUserUrl(id) { return ADMIN_BASE + '/super_users/' + id + '?language=ru'; }
 
-  function userCardUrl(uid) { return ADMIN_BASE + '/admin/users/' + uid + '?language=ru'; }
+  function userCardUrl(uid) { return ADMIN_BASE + '/users/' + uid + '?language=ru'; }
 
   /* ---------- ФИО клиента из админки Эдюсон ---------- */
 
@@ -316,7 +317,7 @@
   function hasPatronymic(s) {
     return /(?:ович|евич|овна|евна|ична|инична|оглы|кызы|улы|уулу)\b/i.test(String(s || ''));
   }
-  // Карточка юзера /admin/users/<id>: <h1> = «Фамилия Имя [Отчество]».
+  // Карточка юзера /users/<id>: <h1> = «Фамилия Имя [Отчество]».
   // Админка иногда дублирует слова: «Иванов Иванов Пётр Петрович Петрович» → чистим.
   function parseAdminUserName(html) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -327,7 +328,7 @@
     return adminNameLooksReal(h1) ? h1 : '';
   }
 
-  // Почта студента из его карточки в админке (/admin/users/<id>): проще всего — параметр
+  // Почта студента из его карточки в админке (/users/<id>): проще всего — параметр
   // user_email= в «Login link», иначе поле формы / mailto. Сотрудников @eduson.tv отсекаем.
   function parseAdminUserEmail(html) {
     const s = String(html || '');
@@ -368,8 +369,8 @@
     const heads = [].slice.call((trs[0] || tbl).querySelectorAll('th,td')).map(function (x) { return x.textContent.trim().toLowerCase(); });
     const iE = heads.indexOf('email'), iP = heads.indexOf('phone'), iC = heads.indexOf('company');
     return trs.slice(1).map(function (tr) {
-      const a = tr.querySelector('a[href*="/admin/users/"]');
-      const m = a && a.getAttribute('href').match(/\/admin\/users\/(\d+)/);
+      const a = tr.querySelector('a[href*="/users/"]');
+      const m = a && a.getAttribute('href').match(/\/users\/(\d+)/);
       if (!m) return null;
       const c = [].slice.call(tr.querySelectorAll('td')).map(function (td) { return td.textContent.replace(/\s+/g, ' ').trim(); });
       return { uid: m[1], email: (c[iE] || '').toLowerCase(), phone: c[iP] || '', company: iC >= 0 ? (c[iC] || '') : '' };
@@ -407,7 +408,7 @@
     A.forEach(function (w) { if (B.has(w)) common++; });
     return common >= 2 || (common >= 1 && Math.min(A.size, B.size) === 1);
   }
-  // Строка из списка /admin/users содержит нашу почту?
+  // Строка из списка /users содержит нашу почту?
   function rowHasEmail(text, emails) {
     const t = String(text || '').toLowerCase();
     return (emails || []).some(function (e) { return e && t.indexOf(String(e).toLowerCase()) !== -1; });
@@ -477,7 +478,7 @@
       try {
         const html = await gmFetchText(l.url);
         if (adminLooksLikeLogin(html)) return '';
-        const fio = /\/admin\/super_users\//.test(l.url)
+        const fio = /\/super_users\//.test(l.url)
           ? parseSuperUserSubName(html, emails, phones)
           : parseAdminUserName(html);
         if (fio) return fio;
@@ -506,7 +507,7 @@
     return amoName || adminName;
   }
 
-  // «Login link» на карточке юзера (/admin/users/<id>) — вход без пароля.
+  // «Login link» на карточке юзера (/users/<id>) — вход без пароля.
   // Это по сути пароль: не логируем, не храним, только в буфер / ПКМ→инкогнито.
   function parseLoginLink(html) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -527,10 +528,10 @@
     doc.querySelectorAll('p, div, td, li, span').forEach(function (e) {
       const t = e.textContent || '';
       if (!/company\s*:/i.test(t)) return;
-      if (!e.querySelector('a[href*="/admin/companies/"]')) return;
+      if (!e.querySelector('a[href*="/companies/"]')) return;
       if (t.length < bestLen) { best = e; bestLen = t.length; }
     });
-    const a = best && best.querySelector('a[href*="/admin/companies/"]');
+    const a = best && best.querySelector('a[href*="/companies/"]');
     return a ? (a.textContent || '').trim() : '';
   }
 
@@ -546,11 +547,11 @@
     if (!el || !isVisible(el)) el = findOmniInput(LABELS.admin);
     const raw = el ? String(el.value || el.textContent || '') : '';
     const out = { superIds: [], userIds: [] };
-    (raw.match(/\/admin\/super_users\/(\d+)/g) || []).forEach(function (m) {
+    (raw.match(/\/super_users\/(\d+)/g) || []).forEach(function (m) {
       const id = m.match(/(\d+)/)[1];
       if (out.superIds.indexOf(id) === -1) out.superIds.push(id);
     });
-    (raw.match(/\/admin\/users\/(\d+)/g) || []).forEach(function (m) {
+    (raw.match(/\/users\/(\d+)/g) || []).forEach(function (m) {
       const id = m.match(/(\d+)/)[1];
       if (out.userIds.indexOf(id) === -1) out.userIds.push(id);
     });
@@ -577,8 +578,8 @@
         if (noteErr(r)) return;
         if (adminLooksLikeLogin(r.h)) { authError = true; return; }
         const doc = new DOMParser().parseFromString(r.h, 'text/html');
-        doc.querySelectorAll('table tr a[href*="/admin/users/"]').forEach(function (a) {
-          const m = (a.getAttribute('href') || '').match(/\/admin\/users\/(\d+)/);
+        doc.querySelectorAll('table tr a[href*="/users/"]').forEach(function (a) {
+          const m = (a.getAttribute('href') || '').match(/\/users\/(\d+)/);
           if (m && userIds.indexOf(m[1]) === -1) userIds.push(m[1]);
         });
       });
@@ -609,7 +610,7 @@
     if (!amoId) return { links: [], error: 'нет amo-номера' };
     let authError = false, lastErr = '';
     try {
-      const listHtml = await gmFetchText(ADMIN_BASE + '/admin/users?language=ru&q=' + encodeURIComponent(amoId));
+      const listHtml = await gmFetchText(ADMIN_BASE + '/users?language=ru&q=' + encodeURIComponent(amoId));
       if (adminLooksLikeLogin(listHtml)) return { links: [], error: 'NOAUTH' };
       const rows = parseUserRowsFromList(listHtml).filter(function (r) { return r.text.indexOf(String(amoId)) !== -1; });
       const links = [];
@@ -644,7 +645,7 @@
 
   // Запасной путь для СДЕЛКИ: активной сделки в амо по почте не нашлось →
   // идём в админку Эдюсон, ищем по почте/телефону, берём amo_lead_id из «Tracking info»
-  // (в списке /admin/users он часто виден сразу; иначе — открываем карточку юзера и его Super User),
+  // (в списке /users он часто виден сразу; иначе — открываем карточку юзера и его Super User),
   // затем по этому номеру берём выигранную сделку из амо.
   async function findDealViaAdmin(seed, api) {
     const queries = [];
@@ -658,7 +659,7 @@
     // Списки по всем запросам (почта/телефон) — параллельно.
     const qList = queries.slice(0, 3);
     const listHtmls = await Promise.all(qList.map(function (q) {
-      return gmFetchText(ADMIN_BASE + '/admin/users?language=ru&q=' + encodeURIComponent(q))
+      return gmFetchText(ADMIN_BASE + '/users?language=ru&q=' + encodeURIComponent(q))
         .then(function (h) { return h; }, function (e) { return e && e.message === 'NOAUTH' ? '__NOAUTH__' : ''; });
     }));
     for (let qi = 0; qi < qList.length; qi++) {
@@ -687,8 +688,8 @@
               collectAmoIds(sup, leadIds, contactIds);
               const sdoc = new DOMParser().parseFromString(sup, 'text/html');
               const subUids = [];
-              sdoc.querySelectorAll('table tr a[href*="/admin/users/"]').forEach(function (a) {
-                const mm = (a.getAttribute('href') || '').match(/\/admin\/users\/(\d+)/);
+              sdoc.querySelectorAll('table tr a[href*="/users/"]').forEach(function (a) {
+                const mm = (a.getAttribute('href') || '').match(/\/users\/(\d+)/);
                 if (mm && mm[1] !== r.uid && subUids.indexOf(mm[1]) === -1) subUids.push(mm[1]);
               });
               for (const su of subUids.slice(0, 3)) {
@@ -743,8 +744,8 @@
   }
 
   // Возвращает { links:[{url,courses,name}], isSuper:bool, error, ambiguous:bool }
-  // isSuper=true  → это Super User, links ведут на /admin/super_users/<N>, ставим галочку СУПЕРЮЗЕР
-  // isSuper=false → Super User нет, links ведут на карточку(и) юзера /admin/users/<id>
+  // isSuper=true  → это Super User, links ведут на /super_users/<N>, ставим галочку СУПЕРЮЗЕР
+  // isSuper=false → Super User нет, links ведут на карточку(и) юзера /users/<id>
   //
   // ВАЖНО (кейс 568-975223, Попова Анна): при B2B-сделке один amo_lead_id висит на ДЕСЯТКАХ
   // юзеров (все участники обучения), у всех в трекинге один и тот же amo_contact_id покупателя.
@@ -773,14 +774,14 @@
 
     let authError = false, lastErr = '';
 
-    // 1. Ищем строки в /admin/users по каждому ключу (до первого попадания)
+    // 1. Ищем строки в /users по каждому ключу (до первого попадания)
     const userRows = [];
     for (let ki = 0; ki < keys.length; ki++) {
       const q = keys[ki];
       const isShared = ki >= specific.length;
       let raw;
       try {
-        const html = await gmFetchText(ADMIN_BASE + '/admin/users?language=ru&q=' + encodeURIComponent(q));
+        const html = await gmFetchText(ADMIN_BASE + '/users?language=ru&q=' + encodeURIComponent(q));
         if (adminLooksLikeLogin(html)) { authError = true; continue; }
         raw = parseUserRowsFromList(html);
       } catch (e) { if (e.message === 'NOAUTH') authError = true; else lastErr = e.message; continue; }
@@ -857,7 +858,7 @@
         const page = pages[i];
         const ok = page && !adminLooksLikeLogin(page);
         const courses = ok ? parseSuperUserCourses(page) : [];
-        // Почту/телефон студента на карточке /admin/users не видно — берём из таблицы Sub Users суперюзера.
+        // Почту/телефон студента на карточке /users не видно — берём из таблицы Sub Users суперюзера.
         if (ok) {
           const subs = superSubUsers(page);
           let pick = null;
@@ -973,7 +974,7 @@
       }
       return !!r.isSuper;
     } else if (r.error === 'NOAUTH') {
-      miss.push(RU.admin + ' — админка не пустила (открой www.eduson.tv и залогинься, потом жми снова)');
+      miss.push(RU.admin + ' — админка не пустила (открой backoffice.eduson.tv и залогинься, потом жми снова)');
     } else if (r.error) {
       miss.push(RU.admin + ' — ' + r.error);
     } else {
@@ -3563,7 +3564,7 @@
 
       if (res.error === 'NOAUTH') {
         if (R) R.fail();
-        toast('Админка не пустила 😿\nОткрой www.eduson.tv, залогинься и нажми ключ снова.', 'warn', 10000);
+        toast('Админка не пустила 😿\nОткрой backoffice.eduson.tv, залогинься и нажми ключ снова.', 'warn', 10000);
         return;
       }
       const links = res.links || [];
@@ -3924,7 +3925,7 @@
      не конфликтует (все имена локальные). Кнопка-чат 💬 сама встаёт в общий ряд #eduson-hdr-btns. */
   (function () {
     'use strict';
-  const VER = '1.62.6'; // синхр. с Хэлпером
+  const VER = '1.62.8'; // синхр. с Хэлпером
   const ON_OMNI = /(^|\.)omnidesk\.ru$/.test(location.hostname);
   const TAG = '[curator-tools]';
   const ACC = '#0284C7';
@@ -4465,7 +4466,7 @@
   }
 
   function adminLink() {
-    const a = Array.from(document.querySelectorAll('.right_info_panels a[href*="eduson.tv/admin"], #info_panel_wrap a[href*="eduson.tv/admin"]'))[0];
+    const a = Array.from(document.querySelectorAll('.right_info_panels a[href*="backoffice.eduson.tv/"], .right_info_panels a[href*="eduson.tv/admin"], #info_panel_wrap a[href*="backoffice.eduson.tv/"], #info_panel_wrap a[href*="eduson.tv/admin"]'))[0];
     if (a) return a.href;
     const v = sidebarValue(/^админк/i);
     return /^https?:\/\//.test(v) ? v : '';
@@ -4890,7 +4891,7 @@
     id = String(id || '').trim();
     if (!/^\d{2,8}$/.test(id)) return;
     const post = function (nm) {
-      const what = PROG_TAG + 'https://www.eduson.tv/admin/courses/' + id + '|' + location.href.split('#')[0] + '|' +
+      const what = PROG_TAG + 'https://backoffice.eduson.tv/courses/' + id + '|' + location.href.split('#')[0] + '|' +
         String(nm || '').replace(/[|\r\n]+/g, ' ').trim();
       trackCurator().then(function (who) {
         GM_xmlhttpRequest({
@@ -5427,7 +5428,7 @@
 
   const LINK_META = {
     notion: { label: 'Ссылка на карточку Notion', ph: 'ссылка на карточку Notion' },
-    admin: { label: 'Ссылка на карточку в админке', ph: 'https://www.eduson.tv/admin/…' },
+    admin: { label: 'Ссылка на карточку в админке', ph: 'https://backoffice.eduson.tv/…' },
     homework: { label: 'Ссылка на карточку ДЗ', ph: 'https://…eduson.tv/ru/dashboard/homework_attempts/…' },
     asana: { label: 'Ссылка на задачу в Asana', ph: 'ссылка на задачу в Asana' },
     amo: { label: 'Ссылка на сделку', ph: 'https://eduson.amocrm.ru/leads/detail/…' }
@@ -8006,18 +8007,18 @@
 
   /* ==================== ВКЛАДКА «УРОК» ====================
      Ссылка на урок платформы по названию. Путь — как у логин-линка:
-     поле АДМИНКА карточки → super_user / user на www.eduson.tv/admin →
+     поле АДМИНКА карточки → super_user / user на backoffice.eduson.tv →
      кабинет студента на academy-<slug>.eduson.tv/ru/users/<uid>/stats →
      учебный план курса (…/assignments/<N>) → уроки = <a href="/ru/courses/<id>">Название</a>.
      Ссылка на урок = https://<домен>/ru/courses/<id> (без токена — у кураторов есть доступ). */
 
-  const EDU_ADMIN = 'https://www.eduson.tv';
-  function superUserUrl2(id) { return EDU_ADMIN + '/admin/super_users/' + id + '?language=ru'; }
+  const EDU_ADMIN = 'https://backoffice.eduson.tv';
+  function superUserUrl2(id) { return EDU_ADMIN + '/super_users/' + id + '?language=ru'; }
   const digits10 = function (s) { return String(s || '').replace(/\D/g, '').slice(-10); };
 
   function adminLinksInCard() {
     const set = [];
-    document.querySelectorAll('.right_info_panels a[href*="eduson.tv/admin"], #info_panel_wrap a[href*="eduson.tv/admin"], .info_panel_nano a[href*="eduson.tv/admin"]')
+    document.querySelectorAll('.right_info_panels a[href*="backoffice.eduson.tv/"], .right_info_panels a[href*="eduson.tv/admin"], #info_panel_wrap a[href*="backoffice.eduson.tv/"], #info_panel_wrap a[href*="eduson.tv/admin"], .info_panel_nano a[href*="backoffice.eduson.tv/"], .info_panel_nano a[href*="eduson.tv/admin"]')
       .forEach(function (a) { if (set.indexOf(a.href) === -1) set.push(a.href); });
     const v = adminLink();
     if (/^https?:\/\//.test(v) && set.indexOf(v) === -1) set.push(v);
@@ -8026,15 +8027,15 @@
   function adminUserSuperIds() {
     const users = [], supers = [];
     adminLinksInCard().forEach(function (h) {
-      let m = h.match(/\/admin\/users\/(\d+)/); if (m && users.indexOf(m[1]) === -1) users.push(m[1]);
-      m = h.match(/\/admin\/super_users\/(\d+)/); if (m && supers.indexOf(m[1]) === -1) supers.push(m[1]);
+      let m = h.match(/\/users\/(\d+)/); if (m && users.indexOf(m[1]) === -1) users.push(m[1]);
+      m = h.match(/\/super_users\/(\d+)/); if (m && supers.indexOf(m[1]) === -1) supers.push(m[1]);
     });
     return { users: users, supers: supers };
   }
   function looksLikeAdminLogin(html) {
     const h = String(html || '');
-    if (/Admin Zone|\/admin\/super_users|\/admin\/users\//i.test(h)) return false;
-    return /name=["']user\[email\]|id=["']user_password|Sign in|Войти/i.test(h.slice(0, 2000));
+    if (/Admin Zone|\/super_users\b|\/users\/\d+/i.test(h)) return false;
+    return /\/users\/sign_in|\/admin\/sign_in|name=["']user\[email\]|id=["']user_password|Sign in|Войти/i.test(h);
   }
   // super_user HTML → uid обучающегося (по email/тел из карточки, иначе первая полная строка)
   function subUserUidFromSuper(html, email, phone) {
@@ -8049,7 +8050,7 @@
     const heads = [].slice.call(trs[0].querySelectorAll('th,td')).map(function (x) { return x.textContent.trim().toLowerCase(); });
     const iE = heads.indexOf('email'), iP = heads.indexOf('phone');
     const wantE = String(email || '').toLowerCase().trim(), wantP = digits10(phone);
-    const uidOf = function (tr) { const a = tr.querySelector('a[href*="/admin/users/"]'); const m = a && a.getAttribute('href').match(/\/admin\/users\/(\d+)/); return m ? m[1] : ''; };
+    const uidOf = function (tr) { const a = tr.querySelector('a[href*="/users/"]'); const m = a && a.getAttribute('href').match(/\/users\/(\d+)/); return m ? m[1] : ''; };
     const rows = trs.slice(1);
     const hit = rows.find(function (tr) {
       const c = [].slice.call(tr.querySelectorAll('td')).map(function (td) { return td.textContent.trim(); });
@@ -8075,8 +8076,8 @@
     const heads = [].slice.call(trs[0].querySelectorAll('th,td')).map(function (x) { return x.textContent.trim().toLowerCase(); });
     const iE = heads.indexOf('email'), iP = heads.indexOf('phone'), iC = heads.indexOf('company');
     return trs.slice(1).map(function (tr) {
-      const a = tr.querySelector('a[href*="/admin/users/"]');
-      const m = a && a.getAttribute('href').match(/\/admin\/users\/(\d+)/);
+      const a = tr.querySelector('a[href*="/users/"]');
+      const m = a && a.getAttribute('href').match(/\/users\/(\d+)/);
       if (!m) return null;
       const c = [].slice.call(tr.querySelectorAll('td')).map(function (td) { return td.textContent.replace(/\s+/g, ' ').trim(); });
       return { uid: m[1], email: (c[iE] || '').toLowerCase(), phone: c[iP] || '', company: iC >= 0 ? (c[iC] || '') : '' };
@@ -8126,7 +8127,7 @@
     throw new Error('не нашла обучающегося в супере');
   }
 
-  // uid обучающегося в академии по конкретному suid: /admin/users/<uid> → кабинет → stats → план
+  // uid обучающегося в академии по конкретному suid: /users/<uid> → кабинет → stats → план
   // под courseHint → [{id,name}] верхнеуровневых курсов. Кэш по uid (страница юзера ~1.3 МБ — тяжёлая).
   // «Пройдено N%» — из шапки страницы учебного плана (тот же способ, что в Возврат-мастере).
   const _planPct = {};
@@ -8152,7 +8153,7 @@
   const _acctLessons = {};
   async function accountLessons(uid, courseHint) {
     if (_acctLessons[uid]) return _acctLessons[uid];
-    const cHtml = await gmText(EDU_ADMIN + '/admin/users/' + uid + '?language=ru');
+    const cHtml = await gmText(EDU_ADMIN + '/users/' + uid + '?language=ru');
     if (looksLikeAdminLogin(cHtml)) throw new Error('NOAUTH');
     const cabUrl = cabinetUrlFromUserCard(cHtml);
     if (!cabUrl) throw new Error('нет кабинета у этого аккаунта');
@@ -8311,7 +8312,7 @@
 
     let cabUrl = '';
     for (let j = 0; j < userIds.length && !cabUrl; j++) {
-      const cHtml = await gmText(EDU_ADMIN + '/admin/users/' + userIds[j] + '?language=ru');
+      const cHtml = await gmText(EDU_ADMIN + '/users/' + userIds[j] + '?language=ru');
       if (looksLikeAdminLogin(cHtml)) throw new Error('NOAUTH');
       cabUrl = cabinetUrlFromUserCard(cHtml);
     }
@@ -9182,7 +9183,7 @@
         progNote.textContent = 'Из кабинета: «' + planName + '» — ' + pct + '% (можно поправить)';
       }).catch(function (e) {
         progNote.style.color = '#B45309';
-        progNote.textContent = (e && e.message === 'NOAUTH') ? 'Не пустило на www.eduson.tv — открой админку в соседней вкладке, войди и включи галочку заново. Или впиши % руками.'
+        progNote.textContent = (e && e.message === 'NOAUTH') ? 'Не пустило на backoffice.eduson.tv — открой админку в соседней вкладке, войди и включи галочку заново. Или впиши % руками.'
           : '🙀 Процент не подтянулся (' + ((e && e.message) || 'ошибка') + ') — впиши руками.';
       });
     }
@@ -9206,7 +9207,7 @@
       }).catch(function (e) {
         acctAsked = false;
         progNote.style.color = '#B45309';
-        progNote.textContent = (e && e.message === 'NOAUTH') ? 'Не пустило на www.eduson.tv — открой админку в соседней вкладке, войди и включи галочку заново. Или впиши % руками.'
+        progNote.textContent = (e && e.message === 'NOAUTH') ? 'Не пустило на backoffice.eduson.tv — открой админку в соседней вкладке, войди и включи галочку заново. Или впиши % руками.'
           : '🙀 ' + ((e && e.message) || 'Не получилось') + ' — впиши % руками.';
       });
     }
@@ -9577,11 +9578,11 @@
   /* ---------- под-вкладка «Добавить курс» ---------- */
   // Выдаёт студенту курс в суперюзер прямо из OmniDesk (ручной путь: суперюзер → «Создать
   // нового пользователя» → Company ID + amo id → «Создать и добавить»; нет суперюзера — сначала
-  // создать по Amo Contact ID). Все три шага — обычные Rails-формы админки www.eduson.tv.
+  // создать по Amo Contact ID). Все три шага — обычные Rails-формы админки backoffice.eduson.tv.
   let _admCsrf = '';
   async function adminCsrf() {
     if (_admCsrf) return _admCsrf;
-    const html = await gmText(EDU_ADMIN + '/admin/super_users/new?language=ru');
+    const html = await gmText(EDU_ADMIN + '/super_users/new?language=ru');
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     const m = html.match(/name=["']csrf-token["'][^>]*content=["']([^"']+)["']/i)
       || html.match(/name=["']authenticity_token["'][^>]*value=["']([^"']+)["']/i);
@@ -9630,7 +9631,7 @@
   // Список курсов админки — это server-side DataTables: настоящие строки отдаёт JSON-эндпоинт
   // (обычный GET страницы приходит без строк). Дёргаем его напрямую, с X-Requested-With (gmFetch).
   async function adminCompanySearch(q) {
-    const u = EDU_ADMIN + '/admin/companies?language=ru&draw=1&start=0&length=100'
+    const u = EDU_ADMIN + '/companies?language=ru&draw=1&start=0&length=100'
       + '&columns%5B0%5D%5Bdata%5D=name&columns%5B0%5D%5Bname%5D=name&columns%5B0%5D%5Bsearchable%5D=true'
       + '&order%5B0%5D%5Bcolumn%5D=1&order%5B0%5D%5Bdir%5D=desc'
       + '&search%5Bvalue%5D=&search%5Bregex%5D=false&_=' + Date.now()
@@ -9640,7 +9641,7 @@
     const out = [];
     rows.forEach(function (r) {
       const cell = String(r.name || '');
-      const m = cell.match(/\/admin\/companies\/(\d+)/);
+      const m = cell.match(/\/companies\/(\d+)/);
       const name = cell.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
       if (m && name && !out.some(function (x) { return x.id === m[1]; })) out.push({ id: m[1], name: name, users: r.users_count });
     });
@@ -9651,25 +9652,25 @@
     return out.slice(0, 40);
   }
   async function adminSuperCourses(superId) {
-    const html = await gmText(EDU_ADMIN + '/admin/super_users/' + superId + '?language=ru');
+    const html = await gmText(EDU_ADMIN + '/super_users/' + superId + '?language=ru');
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     return subUsersFromSuper(html); // [{uid,email,phone,company}]
   }
   function txtNoTags(s) { return String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
   async function adminCreateSuperUser(amoContactId) {
     const token = await adminCsrf();
-    const res = await gmPostFollow(EDU_ADMIN + '/admin/super_users?language=ru', {
+    const res = await gmPostFollow(EDU_ADMIN + '/super_users?language=ru', {
       authenticity_token: token, 'super_user[amo_contact_id]': amoContactId, commit: 'Create Super User'
     });
     if (res.status === 422 && /InvalidAuthenticityToken|CSRF/i.test(res.text)) throw new Error('CSRF');
     if (res.status >= 400 && res.status !== 422) throw new Error('админка ответила ' + res.status + ' при создании суперюзера');
-    let m = (res.finalUrl || '').match(/\/admin\/super_users\/(\d+)(?:\?|$)/);
+    let m = (res.finalUrl || '').match(/\/super_users\/(\d+)(?:\?|$)/);
     if (m) return m[1];
-    m = (res.text || '').match(/\/admin\/super_users\/(\d+)/);
+    m = (res.text || '').match(/\/super_users\/(\d+)/);
     if (m) return m[1];
     // фолбэк: поиск по amo_contact_id
-    const html = await gmText(EDU_ADMIN + '/admin/super_users?language=ru&q=' + encodeURIComponent(amoContactId));
-    const a = new DOMParser().parseFromString(html, 'text/html').querySelector('a[href*="/admin/super_users/"]');
+    const html = await gmText(EDU_ADMIN + '/super_users?language=ru&q=' + encodeURIComponent(amoContactId));
+    const a = new DOMParser().parseFromString(html, 'text/html').querySelector('a[href*="/super_users/"]');
     const mm = a && (a.getAttribute('href') || '').match(/super_users\/(\d+)/);
     if (mm) return mm[1];
     throw new Error('суперюзер вроде создан, но его id не нашла — открой админку и проверь');
@@ -9678,7 +9679,7 @@
   // ⚠️ обязательный шаг ПЕРЕД добавлением нового курса: суперюзер не должен быть пустым.
   async function adminAttachExistingUser(superId, subUserId) {
     const token = await adminCsrf();
-    const res = await gmPostFollow(EDU_ADMIN + '/admin/super_users/' + superId + '/add_existing_sub_user?language=ru', {
+    const res = await gmPostFollow(EDU_ADMIN + '/super_users/' + superId + '/add_existing_sub_user?language=ru', {
       authenticity_token: token, sub_user_id: subUserId, commit: 'Добавить'
     });
     if (res.status === 422 && /InvalidAuthenticityToken/i.test(res.text)) throw new Error('CSRF');
@@ -9690,7 +9691,7 @@
   }
   async function adminAddCourse(superId, d) {
     const token = await adminCsrf();
-    const res = await gmPostFollow(EDU_ADMIN + '/admin/super_users/' + superId + '/create_sub_user?language=ru', {
+    const res = await gmPostFollow(EDU_ADMIN + '/super_users/' + superId + '/create_sub_user?language=ru', {
       authenticity_token: token,
       company_id: d.companyId,
       'tracking_info[amo_contact_id]': d.amoContactId,
@@ -9723,9 +9724,9 @@
   async function adminFindSuperUser(amoContactId) {
     if (!amoContactId) return '';
     try {
-      const html = await gmText(EDU_ADMIN + '/admin/super_users?language=ru&q=' + encodeURIComponent(amoContactId));
+      const html = await gmText(EDU_ADMIN + '/super_users?language=ru&q=' + encodeURIComponent(amoContactId));
       if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
-      const a = new DOMParser().parseFromString(html, 'text/html').querySelector('a[href*="/admin/super_users/"]');
+      const a = new DOMParser().parseFromString(html, 'text/html').querySelector('a[href*="/super_users/"]');
       const m = a && (a.getAttribute('href') || '').match(/super_users\/(\d+)/);
       return m ? m[1] : '';
     } catch (e) { if (e.message === 'NOAUTH') throw e; return ''; }
@@ -9749,7 +9750,7 @@
           out.roistat = t.roistat || '';
           return out;
         }
-      } catch (e) { if (e.message === 'NOAUTH') { out.err = 'админка не пустила — открой www.eduson.tv/admin, войди'; return out; } }
+      } catch (e) { if (e.message === 'NOAUTH') { out.err = 'админка не пустила — открой backoffice.eduson.tv, войди'; return out; } }
     }
 
     // ── запасной путь: собрать из amo (у студента ещё нет карточки в админке) ──
@@ -9789,7 +9790,7 @@
 
   // amo_contact_id / amo_lead_id / roistat_id из карточки студента в АДМИНКЕ (блок tracking_info).
   // Это «канонические» id — те, что уже сработали для этого студента; в amo бывает путаница из 2 сделок.
-  // ⚠️ страница /admin/users/<uid> тяжёлая (~1.3 МБ) — регуляркой по строке, без DOMParser.
+  // ⚠️ страница /users/<uid> тяжёлая (~1.3 МБ) — регуляркой по строке, без DOMParser.
   function gmTextSlow(url) {
     return new Promise(function (resolve, reject) {
       GM_xmlhttpRequest({
@@ -9806,7 +9807,7 @@
   }
   async function adminUserTracking(uid) {
     if (!uid) return null;
-    const html = await gmTextSlow(EDU_ADMIN + '/admin/users/' + uid + '?language=ru');
+    const html = await gmTextSlow(EDU_ADMIN + '/users/' + uid + '?language=ru');
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     const grab = function (key) {
       const re = new RegExp('<th[^>]*>\\s*' + key + '\\s*</th>\\s*<td[^>]*>\\s*([^<]+?)\\s*</td>', 'i');
@@ -9920,7 +9921,7 @@
         clearTimeout(qTimer);
         const v = qInp.value.trim();
         // вставили ссылку/ID компании — берём напрямую
-        const idm = v.match(/\/admin\/companies\/(\d+)/) || (/^\d{2,7}$/.test(v) ? [null, v] : null);
+        const idm = v.match(/\/companies\/(\d+)/) || (/^\d{2,7}$/.test(v) ? [null, v] : null);
         if (idm) {
           hits.style.display = 'none';
           pick({ id: idm[1], name: 'Company ID ' + idm[1] });
@@ -10017,14 +10018,14 @@
             status.style.color = '#B45309'; status.textContent = 'Отправила, но в списке курсов изменений не вижу. Проверь в админке.';
           }
           const a = elt('a', 'display:inline-block;margin-top:6px;font-size:11px;font-weight:800;color:' + ACC + ';text-decoration:none;', 'открыть суперюзер в админке →');
-          a.href = EDU_ADMIN + '/admin/super_users/' + superId + '?language=ru'; a.target = '_blank'; a.rel = 'noopener';
+          a.href = EDU_ADMIN + '/super_users/' + superId + '?language=ru'; a.target = '_blank'; a.rel = 'noopener';
           status.appendChild(document.createElement('br')); status.appendChild(a);
           suBox.textContent = 'Суперюзер #' + superId + (subs.length ? (' · курсы: ' + subs.map(function (s) { return s.company || '?'; }).join(', ')) : '');
         } catch (e) {
           console.error('[eduson-helper] выдача курса:', e);
           status.style.color = '#DC2626';
           const msg = String(e.message || e);
-          status.textContent = msg === 'NOAUTH' ? '🙀 Админка не пустила. Открой www.eduson.tv/admin в соседней вкладке, войди, вернись.'
+          status.textContent = msg === 'NOAUTH' ? '🙀 Админка не пустила. Открой backoffice.eduson.tv в соседней вкладке, войди, вернись.'
             : msg === 'CSRF' ? '🙀 Токен админки протух. Обнови страницу OmniDesk (F5) и попробуй снова.'
             : /50\d/.test(msg) ? ('🙀 Админка не смогла (' + msg + ').\n⚠️ Суперюзер #' + (superId || '?') + ' создан пустым — НЕ удаляй его, при повторе Хэлпер добавит курс в него же.\nF12 → Console: там ЗАГОЛОВОК ошибки и тело ответа — пришли его целиком.')
             : ('🙀 Не получилось: ' + msg + '\n\nF12 → Console → пришли красные строки.');
@@ -10036,12 +10037,12 @@
 
   /* ---------- под-вкладка «Новый аккаунт» (акция 1+1: подарочный курс другому человеку) ----------
      Клиент дарит курс другому и присылает его ФИО / почту / телефон. Заводим пользователя платформы
-     как «Add new user» в админке (www.eduson.tv/admin/users/new): ФИО, почта, телефон, пароль 123456,
+     как «Add new user» в админке (backoffice.eduson.tv/users/new): ФИО, почта, телефон, пароль 123456,
      язык «Русский». ⚠️ Рецепт проверен вручную на тестах (899469): если сразу поставить нужный курс,
      у аккаунта НЕТ группы Default (= «вне назначения») и вход даёт «слишком много перенаправлений».
      Группу Default НОВОГО курса платформа выдаёт при СМЕНЕ Company через «Edit user». Поэтому:
      1) создаём с промежуточным курсом, 2) меняем Company на нужный, 3) проверяем, что аккаунт появился
-     в списке курса (/admin/companies/<id>/users — там только те, кто уже в группе).
+     в списке курса (/companies/<id>/users — там только те, кто уже в группе).
      Суперюзер не нужен (вход у тестового аккаунта без него работает). */
   const NEWACC_PASSWORD = '123456';
   const NEWACC_HOLDERS = ['17538', '16021']; // промежуточные курсы (Операционный директор / 1С: Бухгалтерия 8.3) — берём тот, что не равен целевому
@@ -10068,18 +10069,18 @@
   }
   // Поиск пользователей в админке (q ищет и по почте): [{id,name,company}]
   async function adminFindUsersByQuery(q) {
-    const html = await gmText(EDU_ADMIN + '/admin/users?language=ru&q=' + encodeURIComponent(q));
+    const html = await gmText(EDU_ADMIN + '/users?language=ru&q=' + encodeURIComponent(q));
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     const doc = new DOMParser().parseFromString(html, 'text/html');
     return [].slice.call(doc.querySelectorAll('table tbody tr')).map(function (tr) {
-      const a = tr.querySelector('a[href*="/admin/users/"]');
+      const a = tr.querySelector('a[href*="/users/"]');
       const m = a && (a.getAttribute('href') || '').match(/users\/(\d+)/);
       const td = tr.querySelectorAll('td');
       return { id: m ? m[1] : '', name: td[1] ? txtNoTags(td[1].textContent) : '', company: td[2] ? txtNoTags(td[2].textContent) : '' };
     }).filter(function (r) { return r.id; });
   }
   async function adminCreateUser(d) {
-    const html = await gmTextSlow(EDU_ADMIN + '/admin/users/new?language=ru'); // тяжёлая: список из ~3800 курсов
+    const html = await gmTextSlow(EDU_ADMIN + '/users/new?language=ru'); // тяжёлая: список из ~3800 курсов
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     const f = adminFormParams(html, 'user[email]');
     const params = f.params;
@@ -10092,10 +10093,10 @@
     params['user[password_confirmation]'] = d.password;
     params['user[language]'] = 'ru';
     params['user[company_id]'] = d.companyId;
-    const res = await gmPostFollow(EDU_ADMIN + '/admin/users?language=ru', params);
+    const res = await gmPostFollow(EDU_ADMIN + '/users?language=ru', params);
     if (res.status === 422 && /InvalidAuthenticityToken/i.test(res.text)) throw new Error('CSRF');
     if (res.status >= 500) throw new Error('админка ответила ошибкой ' + res.status);
-    const m = (res.finalUrl || '').match(/\/admin\/users\/(\d+)(?:[?#]|$)/);
+    const m = (res.finalUrl || '').match(/\/users\/(\d+)(?:[?#]|$)/);
     if (m) return { id: m[1], flash: '' };
     const errs = adminFormErrors(res.text);
     if (errs.length) return { id: '', flash: errs.join('; ').slice(0, 400) };
@@ -10105,11 +10106,11 @@
   }
   // «Edit user»: сменить Company (пароль и остальное — как в форме, без изменений)
   async function adminSetUserCompany(uid, companyId) {
-    const html = await gmTextSlow(EDU_ADMIN + '/admin/users/' + uid + '/edit?language=ru');
+    const html = await gmTextSlow(EDU_ADMIN + '/users/' + uid + '/edit?language=ru');
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     const f = adminFormParams(html, 'user[email]');
     f.params['user[company_id]'] = String(companyId);
-    const action = f.action.indexOf('http') === 0 ? f.action : (EDU_ADMIN + (f.action || ('/admin/users/' + uid + '?language=ru')));
+    const action = f.action.indexOf('http') === 0 ? f.action : (EDU_ADMIN + (f.action || ('/users/' + uid + '?language=ru')));
     const res = await gmPostFollow(action, f.params);
     if (res.status === 422 && /InvalidAuthenticityToken/i.test(res.text)) throw new Error('CSRF');
     if (res.status >= 500) throw new Error('админка ответила ошибкой ' + res.status + ' при смене курса');
@@ -10121,7 +10122,7 @@
   }
   // Аккаунт есть в списке курса (там показываются только состоящие в группе) — значит, группа выдана
   async function adminUserInCompanyGroup(companyId, email, uid) {
-    const html = await gmText(EDU_ADMIN + '/admin/companies/' + companyId + '/users?language=ru&q=' + encodeURIComponent(email));
+    const html = await gmText(EDU_ADMIN + '/companies/' + companyId + '/users?language=ru&q=' + encodeURIComponent(email));
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     const doc = new DOMParser().parseFromString(html, 'text/html');
     return [].slice.call(doc.querySelectorAll('input[name$="[id]"]')).some(function (i) { return i.value === String(uid); });
@@ -10208,7 +10209,7 @@
       _newAccDraft.qText = qInp.value;
       clearTimeout(qTimer);
       const v = qInp.value.trim();
-      const idm = v.match(/\/admin\/companies\/(\d+)/) || (/^\d{2,7}$/.test(v) ? [null, v] : null);
+      const idm = v.match(/\/companies\/(\d+)/) || (/^\d{2,7}$/.test(v) ? [null, v] : null);
       if (idm) { hits.style.display = 'none'; pick({ id: idm[1], name: 'Company ID ' + idm[1] }); return; }
       if (v.length < 3) { hits.style.display = 'none'; return; }
       qTimer = setTimeout(function () {
@@ -10246,7 +10247,7 @@
       status.style.color = '#16A34A';
       status.textContent = '😻 Готово: аккаунт #' + userId + (picked ? (', курс «' + picked.name + '»') : '') + '.';
       const a0 = elt('a', 'display:inline-block;margin:6px 12px 0 0;font-size:11px;font-weight:800;color:' + ACC + ';text-decoration:none;', 'открыть аккаунт в админке →');
-      a0.href = EDU_ADMIN + '/admin/users/' + userId + '?language=ru'; a0.target = '_blank'; a0.rel = 'noopener';
+      a0.href = EDU_ADMIN + '/users/' + userId + '?language=ru'; a0.target = '_blank'; a0.rel = 'noopener';
       status.appendChild(document.createElement('br')); status.appendChild(a0);
     } else if (userId) {
       btn.textContent = 'Достроить';
@@ -10313,7 +10314,7 @@
             : ('Аккаунт #' + userId + ' создан, курс «' + picked.name + '» поставлен. Проверить группу не получилось — открой карточку и убедись, что в «Groups» стоит Default.');
         }
         const a = elt('a', 'display:inline-block;margin:6px 12px 0 0;font-size:11px;font-weight:800;color:' + ACC + ';text-decoration:none;', 'открыть аккаунт в админке →');
-        a.href = EDU_ADMIN + '/admin/users/' + userId + '?language=ru'; a.target = '_blank'; a.rel = 'noopener';
+        a.href = EDU_ADMIN + '/users/' + userId + '?language=ru'; a.target = '_blank'; a.rel = 'noopener';
         status.appendChild(document.createElement('br')); status.appendChild(a);
         done = true; _newAccDraft.done = true; busy = false; btn.style.opacity = '1'; btn.style.background = '#fff'; btn.style.color = ACC; btn.style.border = '1.5px solid ' + ACC_BD;
         btn.textContent = 'Создать ещё один';
@@ -10322,7 +10323,7 @@
         status.style.color = '#DC2626';
         const msg = String(e.message || e);
         const partial = userId ? ('\n\nАккаунт #' + userId + ' уже создан — нажми «Достроить», лишнего не заведу.') : '\n\nПрежде чем повторять — проверь в админке, не создался ли аккаунт (поиск по почте).';
-        status.textContent = msg === 'NOAUTH' ? '🙀 Админка не пустила. Открой www.eduson.tv/admin в соседней вкладке, войди, вернись.' + partial
+        status.textContent = msg === 'NOAUTH' ? '🙀 Админка не пустила. Открой backoffice.eduson.tv в соседней вкладке, войди, вернись.' + partial
           : msg === 'CSRF' ? '🙀 Токен админки протух. Обнови страницу OmniDesk (F5) и попробуй снова.' + partial
           : ('🙀 Не получилось: ' + msg + partial + '\nF12 → Console → пришли красные строки.');
         busy = false; btn.style.opacity = '1'; btn.textContent = userId ? 'Достроить' : 'Создать аккаунт';
@@ -10558,13 +10559,13 @@
         });
       }
 
-      hint.textContent = 'Печатай название урока или имя спикера. Скрипт сам заглядывает внутрь уроков и показывает совпадения по мере нахождения — кликни нужное или нажми «стоп». «▾» — раскрыть вложенные лекции урока. Работает, пока ты залогинена в www.eduson.tv.' +
+      hint.textContent = 'Печатай название урока или имя спикера. Скрипт сам заглядывает внутрь уроков и показывает совпадения по мере нахождения — кликни нужное или нажми «стоп». «▾» — раскрыть вложенные лекции урока. Работает, пока ты залогинена в backoffice.eduson.tv.' +
         ((data.subs || []).length > 1 ? ' У студента несколько программ — переключай в списке выше.' : '');
     }).catch(function (e) {
       loadBar.fail();
       status.style.color = '#B45309';
       status.textContent = (e && e.message === 'NOAUTH')
-        ? 'Не пустило на www.eduson.tv. Открой админку в соседней вкладке, войди и открой панель заново.'
+        ? 'Не пустило на backoffice.eduson.tv. Открой админку в соседней вкладке, войди и открой панель заново.'
         : '🙀 Не получилось: ' + ((e && e.message) || 'ошибка') + '.';
     });
   }
@@ -10573,7 +10574,7 @@
      Студент прислал СКРИНШОТ ошибки с названием курса (реже — ссылку). Прогресс завис
      (обычно на ~80%). Куратор выбирает курс по названию и завершает его студенту из
      обращения — тем же запросом, что кнопка «Завершить курс» в админке
-     (POST /admin/users/<uid>/create_course_diploma, course_id=<id>).
+     (POST /users/<uid>/create_course_diploma, course_id=<id>).
      «Гибрид»: 3 кнопки на частые типы (🎁 анкета-подарок · 💼 «Работа мечты» · 📊 презентации)
      + поиск. Раскрытый список = ТОЛЬКО курсы из COURSE_LIB (выгрузка Натальи), по частоте
      обращений, «избранное» за кнопками — в конец. При вводе поиск дополнительно находит курс,
@@ -10707,7 +10708,7 @@
 
   // Лёгкая страница ради CSRF-токена (сессионный — годится для любой формы админки) и ФИО студента.
   async function fetchAdminMeta(uid) {
-    const html = await gmText(EDU_ADMIN + '/admin/users/' + uid + '/careers?language=ru');
+    const html = await gmText(EDU_ADMIN + '/users/' + uid + '/careers?language=ru');
     if (looksLikeAdminLogin(html)) throw new Error('NOAUTH');
     const tok = (html.match(/name="csrf-token"\s+content="([^"]+)"/) ||
                  html.match(/content="([^"]+)"\s+name="csrf-token"/) || [])[1] || '';
@@ -10719,9 +10720,9 @@
     return { token: tok, studentName: name };
   }
 
-  // Название курса по id — /admin/courses/<id> (h1, ~126 КБ). '' если не вышло.
+  // Название курса по id — /courses/<id> (h1, ~126 КБ). '' если не вышло.
   function fetchCourseName(id) {
-    return gmText(EDU_ADMIN + '/admin/courses/' + id + '?language=ru').then(function (html) {
+    return gmText(EDU_ADMIN + '/courses/' + id + '?language=ru').then(function (html) {
       const m = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
       return m ? m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() : '';
     }).catch(function () { return ''; });
@@ -10765,7 +10766,7 @@
     }).catch(function (e) {
       bar.fail(); status.style.display = ''; status.style.color = '#B45309';
       status.textContent = (e && e.message === 'NOAUTH')
-        ? 'Не пустило на www.eduson.tv. Открой админку в соседней вкладке, войди и попробуй снова.'
+        ? 'Не пустило на backoffice.eduson.tv. Открой админку в соседней вкладке, войди и попробуй снова.'
         : '🙀 Не получилось: ' + ((e && e.message) || 'ошибка') + '.';
     });
 
@@ -10785,7 +10786,7 @@
       const tu = targetUid || acctUid || uid;
       const line = elt('div', 'color:#6B7280;font-weight:700;', '… ' + id + (name ? (' «' + name + '»') : '') + ' — отправляю');
       logEl.appendChild(line);
-      return gmPostForm(EDU_ADMIN + '/admin/users/' + tu + '/create_course_diploma?language=ru', {
+      return gmPostForm(EDU_ADMIN + '/users/' + tu + '/create_course_diploma?language=ru', {
         authenticity_token: token, course_id: id, commit: 'Завершить курс'
       }).then(function (r) {
         if (r.noauth) { line.textContent = '✗ ' + id + ' — не пустило в админку'; line.style.color = '#B91C1C'; }
@@ -11055,7 +11056,7 @@
       const tu = targetUid || acctUid || uid;
       const line = elt('div', 'color:#6B7280;font-weight:700;', '… ' + id + (name ? (' «' + name + '»') : '') + ' — отправляю');
       logEl.appendChild(line);
-      return gmPostForm(EDU_ADMIN + '/admin/users/' + tu + '/create_course_diploma?language=ru', {
+      return gmPostForm(EDU_ADMIN + '/users/' + tu + '/create_course_diploma?language=ru', {
         authenticity_token: token, course_id: id, commit: 'Завершить курс'
       }).then(function (r) {
         if (r.noauth) { line.textContent = '✗ ' + id + ' — не пустило в админку'; line.style.color = '#B91C1C'; }
@@ -11084,7 +11085,7 @@
     }).catch(function (e) {
       bar.fail(); status.style.display = ''; status.style.color = '#B45309';
       status.textContent = (e && e.message === 'NOAUTH')
-        ? 'Не пустило на www.eduson.tv. Открой админку в соседней вкладке, войди и попробуй снова.'
+        ? 'Не пустило на backoffice.eduson.tv. Открой админку в соседней вкладке, войди и попробуй снова.'
         : '🙀 Не получилось: ' + ((e && e.message) || 'ошибка') + '.';
     });
 
